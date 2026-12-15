@@ -99,7 +99,6 @@ def renderizar_ticket_bluetooth_mtp2(t, usuario_fallback="Mostrador", key_suffix
     """
     Renderiza la vista previa del ticket con cantidad, precio unitario, total de piezas
     y el botón de impresión Web Bluetooth para la impresora térmica MTP-2.
-    Puede llamarse tanto desde ventas.py como desde el historial para reimprimir.
     """
     lineas_js = ""
     items_html_list = []
@@ -107,7 +106,7 @@ def renderizar_ticket_bluetooth_mtp2(t, usuario_fallback="Mostrador", key_suffix
 
     for itm in t["items"]:
         prod_raw = str(itm.get("Producto", "Artículo"))
-        prod_clean = prod_raw.replace("\\", "\\\\").replace('"', '\\"').replace("\n", " ")
+        prod_clean = prod_raw.replace("\\", "\\\\").replace('"', '\\"').replace("\n", " ").replace("\r", "")
 
         cant = float(itm.get("Cantidad", 1))
         tot_venta = float(itm.get("Total_Venta", 0.0))
@@ -127,14 +126,17 @@ def renderizar_ticket_bluetooth_mtp2(t, usuario_fallback="Mostrador", key_suffix
 
     piezas_fmt = f"{int(total_piezas)}" if total_piezas.is_integer() else f"{total_piezas:.2f}"
 
-    sucursal_str = str(t.get("sucursal", "Tienda Chela")).replace('"', '\\"')
-    atendido_str = str(t.get("atendido_por", usuario_fallback)).replace('"', '\\"')
-    fecha_str = str(t.get("fecha", ""))
-    cliente_str = str(t.get("cliente", "Público General")).replace('"', '\\"')
-    num_ticket_str = str(t.get("numero_ticket", "")).strip()
+    def _limpiar_js(val):
+        return str(val).replace("\\", "\\\\").replace('"', '\\"').replace("\n", " ").replace("\r", "")
+
+    sucursal_str = _limpiar_js(t.get("sucursal", "Tienda Chela"))
+    atendido_str = _limpiar_js(t.get("atendido_por", usuario_fallback))
+    fecha_str = _limpiar_js(t.get("fecha", ""))
+    cliente_str = _limpiar_js(t.get("cliente", "Público General"))
+    num_ticket_str = _limpiar_js(t.get("numero_ticket", "")).strip()
     total_str = f"${float(t.get('total', 0.0)):,.2f}"
-    tipo_op_str = str(t.get("tipo_operacion", "VENTA")).replace('"', '\\"')
-    metodo_pago_str = str(t.get("metodo_pago", "N/A")).replace('"', '\\"')
+    tipo_op_str = _limpiar_js(t.get("tipo_operacion", "VENTA"))
+    metodo_pago_str = _limpiar_js(t.get("metodo_pago", "N/A"))
     monto_recibido_val = float(t.get("monto_recibido", t.get("total", 0.0)))
     cambio_val = float(t.get("cambio", 0.0))
     es_reimpresion = bool(t.get("es_reimpresion", False))
@@ -147,7 +149,7 @@ def renderizar_ticket_bluetooth_mtp2(t, usuario_fallback="Mostrador", key_suffix
 
     pago_info_html = ""
     pago_info_escpos = ""
-    if "Venta" in tipo_op_str:
+    if "Venta" in tipo_op_str or "VENTA" in tipo_op_str.upper():
         pago_info_html += f"Método: {metodo_pago_str}<br>"
         pago_info_escpos += f'escpos += "Metodo: {metodo_pago_str}\\n";\n'
         if "Efectivo" in metodo_pago_str:
@@ -166,7 +168,7 @@ def renderizar_ticket_bluetooth_mtp2(t, usuario_fallback="Mostrador", key_suffix
     status_id = f"estado_vta_mtp_{key_suffix}"
 
     bluetooth_vta_html = f"""
-    <div style="background: #f9f9f9; padding: 15px; border-radius: 8px; border: 1px solid #ddd; max-width: 320px; font-family: 'Courier New', monospace;">
+    <div style="background: #f9f9f9; padding: 15px; border-radius: 8px; border: 1px solid #ddd; max-width: 340px; margin: 0 auto; font-family: 'Courier New', monospace;">
         <div style="text-align: center; font-weight: bold; font-size: 14px;">TEXTILES CONCEPCION</div>
         <div style="text-align: center; font-size: 11px; font-weight: bold;">*** {tipo_op_str.upper()} ***</div>
         {banner_reimp_html}
@@ -205,10 +207,10 @@ def renderizar_ticket_bluetooth_mtp2(t, usuario_fallback="Mostrador", key_suffix
         
         <br>
         <div style="text-align: center;">
-            <button onclick="{fn_name}()" style="padding: 12px 18px; font-weight: bold; background: #2e7d32; color: white; border: none; border-radius: 6px; cursor: pointer; width: 100%;">
+            <button onclick="{fn_name}()" style="padding: 14px 18px; font-size: 15px; font-weight: bold; background: #2e7d32; color: white; border: none; border-radius: 8px; cursor: pointer; width: 100%;">
                 🖨️ Imprimir Ticket en MTP-2
             </button>
-            <p id="{status_id}" style="margin-top: 8px; font-size: 12px; color: #333;"></p>
+            <p id="{status_id}" style="margin-top: 8px; font-size: 13px; font-weight: bold; color: #333;"></p>
         </div>
     </div>
 
@@ -300,7 +302,7 @@ def renderizar_ticket_bluetooth_mtp2(t, usuario_fallback="Mostrador", key_suffix
     }}
     </script>
     """
-    components.html(bluetooth_vta_html, height=640)
+    components.html(bluetooth_vta_html, height=650)
 
 
 def _inicializar_agotados(df_catalogo):
@@ -385,6 +387,64 @@ def _modal_gestionar_agotados(df_catalogo):
 
 
 def mostrar(df_catalogo, monto_mayoreo_1, monto_mayoreo_2, monto_especial, sucursal_activa="Tienda Chela"):
+    # --- CSS RESPONSIVO PARA PC Y MÓVIL ---
+    st.markdown("""
+    <style>
+    /* Tarjeta limpia de producto en carrito (funciona bien en PC y excelente en celular) */
+    .tarjeta-carrito-item {
+        background: #f8f9fa;
+        border: 1px solid #dee2e6;
+        border-left: 5px solid #2e7d32;
+        border-radius: 10px;
+        padding: 10px 14px;
+        margin-top: 6px;
+        margin-bottom: 4px;
+    }
+    .barra-resumen-movil {
+        background: linear-gradient(135deg, #1b5e20, #2e7d32);
+        color: white;
+        padding: 12px 16px;
+        border-radius: 10px;
+        margin: 10px 0;
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        box-shadow: 0 2px 6px rgba(0,0,0,0.15);
+    }
+
+    /* Ajustes específicos para pantallas de celular / tablet vertical */
+    @media (max-width: 768px) {
+        .block-container {
+            padding-top: 1rem !important;
+            padding-left: 0.75rem !important;
+            padding-right: 0.75rem !important;
+        }
+        html, body, [class*="css"] {
+            font-size: 16px !important;
+        }
+        h1 {
+            font-size: 1.55rem !important;
+        }
+        h3 {
+            font-size: 1.2rem !important;
+            margin-top: 0.6rem !important;
+        }
+        /* Botones más altos y fáciles de presionar con el pulgar */
+        .stButton > button {
+            min-height: 48px !important;
+            font-size: 16px !important;
+            font-weight: 600 !important;
+            border-radius: 10px !important;
+        }
+        /* Inputs y selectbox de 16px para evitar zoom automático en celular */
+        input, select, textarea, [data-baseweb="select"] {
+            font-size: 16px !important;
+            min-height: 44px !important;
+        }
+    }
+    </style>
+    """, unsafe_allow_html=True)
+
     st.title("🛒 Control de Ventas")
 
     _inicializar_agotados(df_catalogo)
@@ -408,42 +468,36 @@ def mostrar(df_catalogo, monto_mayoreo_1, monto_mayoreo_2, monto_especial, sucur
         siguiente_num = obtener_siguiente_folio(anio_actual)
         st.session_state.numero_ticket_auto = f"TCK-{anio_actual}-{siguiente_num}"
 
+    if "carrito" not in st.session_state:
+        st.session_state.carrito = []
+
     lista_recurrentes_nombres = obtener_clientes_recurrentes_lista()
 
-    col_tipo_cte, col_toggle = st.columns([2, 1])
-    with col_tipo_cte:
-        tipo_cliente = st.radio(
-            "Selecciona el Tipo de Cliente:",
-            ["⭐ Cliente Recurrente (Lista)", "🆕 Nuevo Cliente / General"],
-            horizontal=True
-        )
+    # --- PASO 1: CLIENTE ---
+    tipo_cliente = st.radio(
+        "1️⃣ Tipo de Cliente:",
+        ["⭐ Cliente Recurrente (Lista)", "🆕 Nuevo Cliente / General"],
+        horizontal=True
+    )
 
-        if tipo_cliente == "⭐ Cliente Recurrente (Lista)":
-            if lista_recurrentes_nombres:
-                cliente = st.selectbox(
-                    "Selecciona el Cliente Recurrente:", 
-                    options=lista_recurrentes_nombres,
-                    index=0,
-                    help="Escribe para autocompletar o despliega la lista."
-                )
-            else:
-                st.info("Aún no hay clientes recurrentes dados de alta. Ingresa el nombre como nuevo cliente.")
-                cliente = st.text_input("Nombre del Cliente / Negocio", value="Público General")
+    if tipo_cliente == "⭐ Cliente Recurrente (Lista)":
+        if lista_recurrentes_nombres:
+            cliente = st.selectbox(
+                "Selecciona el Cliente Recurrente:", 
+                options=lista_recurrentes_nombres,
+                index=0,
+                help="Escribe para autocompletar o despliega la lista."
+            )
         else:
+            st.info("Aún no hay clientes recurrentes dados de alta. Ingresa el nombre como nuevo cliente.")
             cliente = st.text_input("Nombre del Cliente / Negocio", value="Público General")
-
-    with col_toggle:
-        st.write("") 
-        st.write("")
-        permitir_manual = st.toggle("🔓 Habilitar Selección Manual de Mayoreo", value=False, help="Activa esta opción si deseas forzar un nivel de mayoreo específico general.")
-
-    if permitir_manual:
-        st.warning("⚠️ **Modo manual activo:** El nivel de precio seleccionado manualmente se aplicará al carrito.")
+    else:
+        cliente = st.text_input("Nombre del Cliente / Negocio", value="Público General")
 
     es_cliente_recurrente_preferente = (cliente.strip().lower() in [c.lower() for c in lista_recurrentes_nombres]) and (cliente.strip().lower() != "público general")
 
     if es_cliente_recurrente_preferente:
-        st.success(f"⭐ **Cliente Recurrente Confirmado:** '{cliente.strip()}' cuenta con **Precio Mayoreo 1 garantizado** desde 1 pieza.")
+        st.success(f"⭐ **Cliente Recurrente:** '{cliente.strip()}' · **Mayoreo 1 garantizado** desde 1 pieza.")
 
     total_compras_historico_cliente = 0.0
     if cliente.strip().lower() != "público general":
@@ -456,12 +510,6 @@ def mostrar(df_catalogo, monto_mayoreo_1, monto_mayoreo_2, monto_especial, sucur
         except Exception:
             total_compras_historico_cliente = 0.0
 
-    if "carrito" not in st.session_state:
-        st.session_state.carrito = []
-
-    monto_bruto_carrito = sum(item["Cantidad"] * item["Precio_Menudeo"] for item in st.session_state.carrito)
-    monto_evaluacion = max(total_compras_historico_cliente, monto_bruto_carrito)
-
     def obtener_nivel_por_monto(monto, es_recurrente):
         if monto >= monto_especial:
             return "Especial / Distribuidor (Precio 4)"
@@ -472,18 +520,39 @@ def mostrar(df_catalogo, monto_mayoreo_1, monto_mayoreo_2, monto_especial, sucur
         else:
             return "Menudeo (Precio 1)"
 
-    # --- BÚSQUEDA Y BOTÓN DE VENTANA EMERGENTE DE AGOTADOS ---
-    st.markdown("### 🛍️ Búsqueda y Selección de Producto")
-    col_busq, col_btn_modal = st.columns([3.5, 1.5])
+    # --- OPCIONES AVANZADAS COLAPSADAS (LIMPIA PANTALLA EN CELULAR) ---
+    with st.expander("⚙️ Opciones avanzadas (Mayoreo manual / Agotados / Folio)", expanded=False):
+        col_adv1, col_adv2 = st.columns(2)
+        with col_adv1:
+            permitir_manual = st.toggle(
+                "🔓 Forzar Nivel de Mayoreo Manual",
+                value=False,
+                help="Activa esta opción si deseas forzar un nivel de mayoreo específico general."
+            )
+            if permitir_manual:
+                dict_precios_keys = [
+                    "Menudeo (Precio 1)", 
+                    "Mayoreo Nivel 1 (Precio 2)", 
+                    "Mayoreo Nivel 2 (Precio 3)", 
+                    "Especial / Distribuidor (Precio 4)"
+                ]
+                nivel_manual_elegido = st.selectbox("Nivel de Precio Manual Global:", dict_precios_keys)
+            else:
+                nivel_manual_elegido = None
 
-    with col_busq:
-        busqueda_texto = st.text_input("🔍 Buscar producto (nombre o SKU):", placeholder="Ej. Cobertor, Sábanas...")
+        with col_adv2:
+            st.write("Inventario rápido:")
+            if st.button(f"🚫 Gestionar Agotados ({len(st.session_state.skus_agotados)})", use_container_width=True):
+                _modal_gestionar_agotados(df_catalogo)
 
-    with col_btn_modal:
-        st.write("")
-        st.write("")
-        if st.button(f"⚙️ Agotados ({len(st.session_state.skus_agotados)})", use_container_width=True):
-            _modal_gestionar_agotados(df_catalogo)
+        numero_ticket = st.text_input("🔢 Folio de Ticket Asignado:", value=st.session_state.numero_ticket_auto)
+
+    if permitir_manual:
+        st.warning(f"⚠️ **Modo manual activo:** Aplicando **{nivel_manual_elegido}** a todo el carrito.")
+
+    # --- PASO 2: BÚSQUEDA Y SELECCIÓN DE PRODUCTO ---
+    st.markdown("### 2️⃣ Agregar Productos")
+    busqueda_texto = st.text_input("🔍 Buscar producto (nombre o SKU):", placeholder="Ej. Cobertor, Sábanas...")
 
     if busqueda_texto.strip() != "":
         mask = df_catalogo["Producto"].astype(str).str.contains(busqueda_texto, case=False, na=False) | \
@@ -500,9 +569,9 @@ def mostrar(df_catalogo, monto_mayoreo_1, monto_mayoreo_2, monto_especial, sucur
         ]
         if skus_filtrados_agotados:
             st.warning(
-                f"⚠️ **Advertencia de inventario:** Se encontraron **{len(skus_filtrados_agotados)}** artículo(s) **AGOTADO(S)** en tu búsqueda: "
-                + ", ".join(skus_filtrados_agotados[:5])
-                + ("..." if len(skus_filtrados_agotados) > 5 else "")
+                f"⚠️ **Inventario:** **{len(skus_filtrados_agotados)}** artículo(s) **AGOTADO(S)** en tu búsqueda: "
+                + ", ".join(skus_filtrados_agotados[:3])
+                + ("..." if len(skus_filtrados_agotados) > 3 else "")
             )
 
     col1, col2 = st.columns([3, 1])
@@ -516,11 +585,12 @@ def mostrar(df_catalogo, monto_mayoreo_1, monto_mayoreo_2, monto_especial, sucur
             def _formatear_opcion(row):
                 s_val = str(row["SKU"]).strip()
                 p_val = str(row["Producto"]).strip()
+                p_men = float(row.get("Precio_Menudeo", 0.0))
                 prefijo = "⛔ [AGOTADO] " if _es_articulo_agotado(s_val, row) else ""
-                return f"{prefijo}{s_val} - {p_val}"
+                return f"{prefijo}{s_val} - {p_val} (${p_men:,.0f})"
 
             opciones_productos = [_formatear_opcion(r) for _, r in df_filtrado.iterrows()]
-            producto_seleccionado = st.selectbox("Resultados de Búsqueda", opciones_productos)
+            producto_seleccionado = st.selectbox("Selecciona el producto:", opciones_productos)
 
             texto_sin_prefijo = producto_seleccionado.replace("⛔ [AGOTADO] ", "", 1)
             sku = texto_sin_prefijo.split(" - ")[0].strip()
@@ -531,46 +601,46 @@ def mostrar(df_catalogo, monto_mayoreo_1, monto_mayoreo_2, monto_especial, sucur
             sku = None
 
     with col2:
-        cantidad = st.number_input("Cantidad", min_value=1, value=1, step=1)
+        cantidad = st.number_input("Piezas", min_value=1, value=1, step=1)
 
     permitir_agregar_agotado = True
     if sku is not None and not df_filtrado.empty and articulo_seleccionado_agotado:
-        st.error(f"⛔ **ARTÍCULO AGOTADO:** **{info_producto['Producto']}** (SKU: `{sku}`) está marcado actualmente como **AGOTADO**.")
+        st.error(f"⛔ **ARTÍCULO AGOTADO:** **{info_producto['Producto']}** (SKU: `{sku}`).")
         permitir_agregar_agotado = st.checkbox(
-            "Confirmar que deseo agregar este artículo agotado de todas formas (ej. cotización o encargo)",
+            "Agregar de todas formas (encargo / cotización)",
             value=False,
             key=f"confirmar_agotado_{sku}"
         )
 
-    if permitir_manual:
-        dict_precios_keys = [
-            "Menudeo (Precio 1)", 
-            "Mayoreo Nivel 1 (Precio 2)", 
-            "Mayoreo Nivel 2 (Precio 3)", 
-            "Especial / Distribuidor (Precio 4)"
-        ]
-        nivel_manual_elegido = st.selectbox("Nivel de Precio Manual Global", dict_precios_keys)
-    else:
-        nivel_manual_elegido = None
-
     if sku is not None and not df_filtrado.empty:
-        if st.button("➕ Agregar al Carrito", use_container_width=True, disabled=not permitir_agregar_agotado):
-            st.session_state.carrito.append({
-                "SKU": sku,
-                "Producto": info_producto["Producto"],
-                "Precio_Menudeo": float(info_producto.get("Precio_Menudeo", 0.0)),
-                "Precio_Mayoreo_1": float(info_producto.get("Precio_Mayoreo_1", 0.0)),
-                "Precio_Mayoreo_2": float(info_producto.get("Precio_Mayoreo_2", 0.0)),
-                "Precio_Especial": float(info_producto.get("Precio_Especial", 0.0)),
-                "Costo_Unitario": float(info_producto.get("Costo", 0.0)),
-                "Cantidad": cantidad
-            })
-            st.success(f"Agregado: {info_producto['Producto']}")
+        if st.button("➕ Agregar al Carrito", type="primary", use_container_width=True, disabled=not permitir_agregar_agotado):
+            # Si el mismo SKU ya está en el carrito, sumar piezas en lugar de duplicar tarjeta
+            ya_existe = False
+            for item_existente in st.session_state.carrito:
+                if str(item_existente["SKU"]).strip() == sku:
+                    item_existente["Cantidad"] += cantidad
+                    ya_existe = True
+                    break
+
+            if not ya_existe:
+                st.session_state.carrito.append({
+                    "SKU": sku,
+                    "Producto": info_producto["Producto"],
+                    "Precio_Menudeo": float(info_producto.get("Precio_Menudeo", 0.0)),
+                    "Precio_Mayoreo_1": float(info_producto.get("Precio_Mayoreo_1", 0.0)),
+                    "Precio_Mayoreo_2": float(info_producto.get("Precio_Mayoreo_2", 0.0)),
+                    "Precio_Especial": float(info_producto.get("Precio_Especial", 0.0)),
+                    "Costo_Unitario": float(info_producto.get("Costo", 0.0)),
+                    "Cantidad": cantidad
+                })
+
+            st.toast(f"✅ Agregado: {info_producto['Producto']} ({cantidad} pza)")
             st.rerun()
 
+    # --- PASO 3: CARRITO EN TARJETAS LIMPIAS + COBRO RÁPIDO ---
     if len(st.session_state.carrito) > 0:
         st.markdown("---")
-        st.markdown("### 📋 Resumen del Ticket Actual")
+        st.markdown("### 3️⃣ Resumen del Ticket Actual")
 
         monto_bruto_total = sum(item["Cantidad"] * item["Precio_Menudeo"] for item in st.session_state.carrito)
         monto_evaluar_global = max(total_compras_historico_cliente, monto_bruto_total)
@@ -581,14 +651,14 @@ def mostrar(df_catalogo, monto_mayoreo_1, monto_mayoreo_2, monto_especial, sucur
             nivel_global_alcanzado = obtener_nivel_por_monto(monto_evaluar_global, es_cliente_recurrente_preferente)
 
         if nivel_global_alcanzado == "Especial / Distribuidor (Precio 4)":
-            st.success(f"⭐ **¡Umbral Especial Alcanzado!** Subtotal regular: ${monto_bruto_total:,.2f} MXN. **Todos los productos adoptan Precio Especial.**")
+            st.success(f"⭐ **Nivel Especial (Precio 4)** · Regular: ${monto_bruto_total:,.2f}")
         elif nivel_global_alcanzado == "Mayoreo Nivel 2 (Precio 3)":
-            st.info(f"⭐ **¡Umbral Mayoreo 2 Alcanzado!** Subtotal regular: ${monto_bruto_total:,.2f} MXN. **Todos los productos adoptan Mayoreo 2.**")
+            st.info(f"⭐ **Mayoreo Nivel 2 (Precio 3)** · Regular: ${monto_bruto_total:,.2f}")
         elif nivel_global_alcanzado == "Mayoreo Nivel 1 (Precio 2)":
             if es_cliente_recurrente_preferente and monto_evaluar_global < monto_mayoreo_1:
-                st.info(f"⭐ **Cliente Recurrente:** Se aplica **Mayoreo Nivel 1** garantizado por lista preferente.")
+                st.info("⭐ **Cliente Recurrente:** Mayoreo Nivel 1 garantizado.")
             else:
-                st.info(f"⭐ **¡Umbral Mayoreo 1 Alcanzado!** Subtotal regular: ${monto_bruto_total:,.2f} MXN. **Todos los productos adoptan Mayoreo 1.**")
+                st.info(f"⭐ **Mayoreo Nivel 1 (Precio 2)** · Regular: ${monto_bruto_total:,.2f}")
 
         total_general = 0.0
         total_piezas_carrito = 0
@@ -610,33 +680,66 @@ def mostrar(df_catalogo, monto_mayoreo_1, monto_mayoreo_2, monto_especial, sucur
             total_general += total_linea
             total_piezas_carrito += int(item["Cantidad"])
 
-            cols_fila = st.columns([1.2, 3, 1.2, 1.2, 1.2])
-            cols_fila[0].write(f"**{item['SKU']}**")
-            cols_fila[1].write(item['Producto'])
-            cols_fila[2].write(f"${precio_unitario:,.2f}")
-            cols_fila[3].write(f"{item['Cantidad']} pza(s)")
-            cols_fila[4].write(f"**${total_linea:,.2f}**")
+            # Tarjeta visual estructurada (no se amontona en celular y es clarísima en PC)
+            st.markdown(
+                f"""
+                <div class="tarjeta-carrito-item">
+                    <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:8px;">
+                        <span style="font-weight:bold; font-size:15px; color:#111;">{item['Producto']}</span>
+                        <span style="font-weight:bold; font-size:16px; color:#1b5e20; white-space:nowrap;">${total_linea:,.2f}</span>
+                    </div>
+                    <div style="font-size:13px; color:#555; margin-top:4px;">
+                        SKU: <b>{item['SKU']}</b> · ${precio_unitario:,.2f} c/u · <b>{int(item['Cantidad'])} pza(s)</b>
+                    </div>
+                </div>
+                """,
+                unsafe_allow_html=True
+            )
 
-            if st.button("🗑️ Quitar", key=f"del_{idx}"):
-                indices_a_eliminar.append(idx)
+            # Controles rápidos táctiles (-1, +1, Quitar)
+            c_menos, c_mas, c_del = st.columns(3)
+            with c_menos:
+                if st.button("➖ 1", key=f"menos_{idx}", use_container_width=True):
+                    if st.session_state.carrito[idx]["Cantidad"] > 1:
+                        st.session_state.carrito[idx]["Cantidad"] -= 1
+                    else:
+                        indices_a_eliminar.append(idx)
+                    st.rerun()
+            with c_mas:
+                if st.button("➕ 1", key=f"mas_{idx}", use_container_width=True):
+                    st.session_state.carrito[idx]["Cantidad"] += 1
+                    st.rerun()
+            with c_del:
+                if st.button("🗑️ Quitar", key=f"del_{idx}", use_container_width=True):
+                    indices_a_eliminar.append(idx)
 
         if indices_a_eliminar:
-            for i in sorted(indices_a_eliminar, reverse=True):
+            for i in sorted(set(indices_a_eliminar), reverse=True):
                 st.session_state.carrito.pop(i)
             st.rerun()
 
-        st.markdown("---")
-        st.markdown(f"**Total de piezas:** `{total_piezas_carrito}` | ### 💰 **Total a Pagar / Cotizar:** `${total_general:,.2f} MXN`")
-
-        # --- CAMPO NÚMERO DE TICKET AUTOMÁTICO ---
-        st.markdown("### 🔢 Folio de Ticket")
-        numero_ticket = st.text_input("Número de Ticket Asignado:", value=st.session_state.numero_ticket_auto)
+        # Barra destacada con Total de Piezas y Total a Pagar
+        st.markdown(
+            f"""
+            <div class="barra-resumen-movil">
+                <div>
+                    <div style="font-size:12px; opacity:0.9;">Piezas totales</div>
+                    <div style="font-size:18px; font-weight:bold;">📦 {total_piezas_carrito} pza(s)</div>
+                </div>
+                <div style="text-align:right;">
+                    <div style="font-size:12px; opacity:0.9;">Total a Pagar · {numero_ticket}</div>
+                    <div style="font-size:21px; font-weight:bold;">${total_general:,.2f} MXN</div>
+                </div>
+            </div>
+            """,
+            unsafe_allow_html=True
+        )
 
         # --- SECCIÓN: TIPO DE OPERACIÓN Y PAGO ---
-        st.markdown("### 💳 Tipo de Operación y Forma de Pago")
+        st.markdown("### 💳 Tipo de Operación y Cobro")
         
         tipo_operacion = st.radio(
-            "Selecciona el Tipo de Operación:",
+            "Operación:",
             options=["🛒 Venta Confirmada", "📄 Presupuesto / Cotización"],
             horizontal=True
         )
@@ -657,12 +760,27 @@ def mostrar(df_catalogo, monto_mayoreo_1, monto_mayoreo_2, monto_especial, sucur
                 
             with col_detalle:
                 if metodo_pago == "Efectivo 💵":
+                    # Botones rápidos de billete para agilizar cobro táctil en celular
+                    st.caption("Atajos de pago recibido:")
+                    b1, b2, b3, b4 = st.columns(4)
+                    if b1.button("Exacto", key="billete_exacto", use_container_width=True):
+                        st.session_state["input_monto_recibido_ef"] = float(total_general)
+                    if b2.button("$200", key="billete_200", use_container_width=True):
+                        st.session_state["input_monto_recibido_ef"] = 200.0
+                    if b3.button("$500", key="billete_500", use_container_width=True):
+                        st.session_state["input_monto_recibido_ef"] = 500.0
+                    if b4.button("$1000", key="billete_1000", use_container_width=True):
+                        st.session_state["input_monto_recibido_ef"] = 1000.0
+
+                    if "input_monto_recibido_ef" not in st.session_state or st.session_state["input_monto_recibido_ef"] == 0.0:
+                        st.session_state["input_monto_recibido_ef"] = float(total_general)
+
                     monto_recibido = st.number_input(
                         "Monto Recibido de Cliente ($):", 
                         min_value=0.0, 
-                        value=float(total_general), 
                         step=10.0,
-                        format="%.2f"
+                        format="%.2f",
+                        key="input_monto_recibido_ef"
                     )
                     cambio = monto_recibido - total_general
                     
@@ -670,23 +788,25 @@ def mostrar(df_catalogo, monto_mayoreo_1, monto_mayoreo_2, monto_especial, sucur
                         st.metric(label="Cambio a Entregar", value=f"${cambio:,.2f} MXN")
                     else:
                         falta = total_general - monto_recibido
-                        st.warning(f"⚠️ Cantidad insuficiente. Faltan: **${falta:,.2f} MXN**")
+                        st.warning(f"⚠️ Faltan: **${falta:,.2f} MXN**")
 
                 elif metodo_pago == "Transferencia / Mercado Pago 📱":
                     referencia_pago = st.text_input("Folio / Clave de Rastreo (Opcional):", placeholder="Ej. 123456789")
-                    st.info("ℹ️ Asegúrate de verificar que el dinero se refleje en la cuenta antes de finalizar.")
+                    st.info("ℹ️ Verifica que el depósito se refleje antes de confirmar.")
 
                 elif metodo_pago == "Tarjeta (Débito/Crédito) 💳":
                     referencia_pago = st.text_input("Número de Autorización / Voucher (Opcional):", placeholder="Ej. 004521")
         else:
-            st.info("ℹ️ **Modo Presupuesto:** No se registrará inventario ni afectará el corte de caja general. Se generará un ticket con desglose de cotización.")
+            st.info("ℹ️ **Modo Presupuesto:** No afecta inventario ni corte de caja.")
 
         st.markdown("---")
         col_acc1, col_acc2 = st.columns(2)
         
         with col_acc1:
-            if st.button("🗑️ Vaciar Carrito Completo", use_container_width=True):
+            if st.button("🗑️ Vaciar Carrito", use_container_width=True):
                 st.session_state.carrito = []
+                if "input_monto_recibido_ef" in st.session_state:
+                    del st.session_state["input_monto_recibido_ef"]
                 st.rerun()
 
         with col_acc2:
@@ -696,7 +816,7 @@ def mostrar(df_catalogo, monto_mayoreo_1, monto_mayoreo_2, monto_especial, sucur
 
             boton_habilitado = pago_valido and (horario_permitido or tipo_operacion == "📄 Presupuesto / Cotización")
 
-            texto_boton = "✅ Confirmar y Guardar Venta" if tipo_operacion == "🛒 Venta Confirmada" else "📄 Generar Presupuesto"
+            texto_boton = "✅ Confirmar Venta" if tipo_operacion == "🛒 Venta Confirmada" else "📄 Generar Presupuesto"
             
             if st.button(texto_boton, type="primary", use_container_width=True, disabled=not boton_habilitado):
                 ahora = datetime.now(zona_mx)
@@ -776,9 +896,11 @@ def mostrar(df_catalogo, monto_mayoreo_1, monto_mayoreo_2, monto_especial, sucur
                     st.error("Hubo un error al guardar la venta en la base de datos.")
 
                 st.session_state.carrito = []
+                if "input_monto_recibido_ef" in st.session_state:
+                    del st.session_state["input_monto_recibido_ef"]
                 st.rerun()
     else:
-        st.info("El carrito está vacío. Agrega productos arriba.")
+        st.info("El carrito está vacío. Busca y agrega productos arriba.")
 
     # --- REIMPRESIÓN DE TICKETS ANTERIORES ---
     st.markdown("---")
@@ -828,6 +950,6 @@ def mostrar(df_catalogo, monto_mayoreo_1, monto_mayoreo_2, monto_especial, sucur
 
         renderizar_ticket_bluetooth_mtp2(t, usuario_fallback=usuario_actual, key_suffix="ventas")
 
-        if st.button("✖️ Cerrar Vista y Nuevo Ticket"):
+        if st.button("✖️ Cerrar Vista y Nuevo Ticket", use_container_width=True):
             del st.session_state.ultimo_ticket
             st.rerun()
