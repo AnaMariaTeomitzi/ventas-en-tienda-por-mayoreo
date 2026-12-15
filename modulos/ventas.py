@@ -18,18 +18,289 @@ def obtener_siguiente_folio(anio_actual):
             prefijo_anio = f"TCK-{anio_actual}-"
             tickets_anio = df_hist[df_hist["Numero_Ticket"].astype(str).str.startswith(prefijo_anio)]
             
-            if not tickets_anio.empty:
-                consecutivos = []
-                for t in tickets_anio["Numero_Ticket"].astype(str):
-                    partes = t.split("-")
-                    if len(partes) >= 3 and partes[2].isdigit():
-                        consecutivos.append(int(partes[2]))
-                
-                if consecutivos:
-                    return max(consecutivos) + 1
+            if tickets_anio.empty:
+                return 1
+
+            consecutivos = []
+            for t in tickets_anio["Numero_Ticket"].astype(str):
+                partes = t.split("-")
+                if len(partes) >= 3 and partes[2].isdigit():
+                    consecutivos.append(int(partes[2]))
+            
+            if consecutivos:
+                return max(consecutivos) + 1
         return 1
     except Exception:
         return 1
+
+
+def construir_ticket_desde_historial(folio_buscar):
+    """
+    Busca un folio (ej. TCK-2026-1) en obtener_historial_ventas() y arma el diccionario
+    con la misma estructura de ultimo_ticket para poder reimprimirlo en la MTP-2.
+    """
+    df_hist = obtener_historial_ventas()
+    if df_hist.empty or "Numero_Ticket" not in df_hist.columns:
+        return None
+
+    folio_limpio = str(folio_buscar).strip()
+    df_tck = df_hist[df_hist["Numero_Ticket"].astype(str).str.strip().str.lower() == folio_limpio.lower()].copy()
+    if df_tck.empty:
+        return None
+
+    primera = df_tck.iloc[0]
+    items_reconstruidos = []
+    total_calculado = 0.0
+
+    for _, row in df_tck.iterrows():
+        cant = float(pd.to_numeric(row.get("Cantidad", 1), errors="coerce") or 1)
+        tot_linea = float(pd.to_numeric(row.get("Total_Venta", 0.0), errors="coerce") or 0.0)
+        p_unit_raw = pd.to_numeric(row.get("Precio_Unitario", None), errors="coerce")
+        if pd.isna(p_unit_raw) or float(p_unit_raw) == 0.0:
+            p_unit = (tot_linea / cant) if cant > 0 else tot_linea
+        else:
+            p_unit = float(p_unit_raw)
+
+        total_calculado += tot_linea
+        items_reconstruidos.append({
+            "SKU": str(row.get("SKU", "")),
+            "Producto": str(row.get("Producto", "Artículo")),
+            "Precio_Unitario": float(p_unit),
+            "Cantidad": float(cant),
+            "Total_Venta": float(tot_linea),
+        })
+
+    monto_rec = pd.to_numeric(primera.get("Monto_Recibido", total_calculado), errors="coerce")
+    if pd.isna(monto_rec):
+        monto_rec = total_calculado
+
+    cambio_val = pd.to_numeric(primera.get("Cambio", 0.0), errors="coerce")
+    if pd.isna(cambio_val):
+        cambio_val = 0.0
+
+    return {
+        "tipo_operacion": str(primera.get("Tipo_Operacion", "🛒 Venta Confirmada")),
+        "numero_ticket": str(primera.get("Numero_Ticket", folio_limpio)),
+        "cliente": str(primera.get("Cliente", "Público General")),
+        "sucursal": str(primera.get("Sucursal", "Tienda Chela")),
+        "atendido_por": str(primera.get("Atendido_Por", "Mostrador")),
+        "fecha": str(primera.get("Fecha_Hora", primera.get("Fecha", ""))),
+        "items": items_reconstruidos,
+        "total": float(total_calculado),
+        "metodo_pago": str(primera.get("Metodo_Pago", "N/A")),
+        "monto_recibido": float(monto_rec),
+        "cambio": float(cambio_val),
+        "referencia": str(primera.get("Referencia", "")),
+        "es_reimpresion": True,
+    }
+
+
+def renderizar_ticket_bluetooth_mtp2(t, usuario_fallback="Mostrador", key_suffix="principal"):
+    """
+    Renderiza la vista previa del ticket con cantidad, precio unitario, total de piezas
+    y el botón de impresión Web Bluetooth para la impresora térmica MTP-2.
+    Puede llamarse tanto desde ventas.py como desde el historial para reimprimir.
+    """
+    lineas_js = ""
+    items_html_list = []
+    total_piezas = 0.0
+
+    for itm in t["items"]:
+        prod_raw = str(itm.get("Producto", "Artículo"))
+        prod_clean = prod_raw.replace("\\", "\\\\").replace('"', '\\"').replace("\n", " ")
+
+        cant = float(itm.get("Cantidad", 1))
+        tot_venta = float(itm.get("Total_Venta", 0.0))
+        p_unit = float(itm.get("Precio_Unitario", (tot_venta / cant) if cant > 0 else tot_venta))
+
+        total_piezas += cant
+        cant_fmt = f"{int(cant)}" if cant.is_integer() else f"{cant:.2f}"
+
+        # Línea para impresora térmica MTP-2 (32 caracteres de ancho)
+        lineas_js += f'escpos += "{prod_clean}\\n";\n'
+        lineas_js += f'escpos += "  {cant_fmt} x ${p_unit:,.2f} = ${tot_venta:,.2f}\\n";\n'
+
+        # Línea para vista previa HTML en pantalla
+        items_html_list.append(
+            f"{prod_raw}<br>&nbsp;&nbsp;Cant: {cant_fmt} x ${p_unit:,.2f} | Total: <b>${tot_venta:,.2f}</b>"
+        )
+
+    piezas_fmt = f"{int(total_piezas)}" if total_piezas.is_integer() else f"{total_piezas:.2f}"
+
+    sucursal_str = str(t.get("sucursal", "Tienda Chela")).replace('"', '\\"')
+    atendido_str = str(t.get("atendido_por", usuario_fallback)).replace('"', '\\"')
+    fecha_str = str(t.get("fecha", ""))
+    cliente_str = str(t.get("cliente", "Público General")).replace('"', '\\"')
+    num_ticket_str = str(t.get("numero_ticket", "")).strip()
+    total_str = f"${float(t.get('total', 0.0)):,.2f}"
+    tipo_op_str = str(t.get("tipo_operacion", "VENTA")).replace('"', '\\"')
+    metodo_pago_str = str(t.get("metodo_pago", "N/A")).replace('"', '\\"')
+    monto_recibido_val = float(t.get("monto_recibido", t.get("total", 0.0)))
+    cambio_val = float(t.get("cambio", 0.0))
+    es_reimpresion = bool(t.get("es_reimpresion", False))
+
+    banner_reimp_html = (
+        "<div style='text-align: center; font-size: 11px; font-weight: bold; color: #b71c1c;'>*** REIMPRESIÓN ***</div>"
+        if es_reimpresion else ""
+    )
+    banner_reimp_escpos = 'escpos += "*** REIMPRESION ***\\n";\n' if es_reimpresion else ""
+
+    pago_info_html = ""
+    pago_info_escpos = ""
+    if "Venta" in tipo_op_str:
+        pago_info_html += f"Método: {metodo_pago_str}<br>"
+        pago_info_escpos += f'escpos += "Metodo: {metodo_pago_str}\\n";\n'
+        if "Efectivo" in metodo_pago_str:
+            pago_info_html += f"Recibido: ${monto_recibido_val:,.2f}<br>Cambio: ${cambio_val:,.2f}<br>"
+            pago_info_escpos += f'escpos += "Recibido: ${monto_recibido_val:,.2f}\\n";\n'
+            pago_info_escpos += f'escpos += "Cambio: ${cambio_val:,.2f}\\n";\n'
+
+    ticket_linea_html = (
+        f"<div style='text-align: center; font-size: 12px; font-weight: bold; margin: 4px 0;'>Folio: {num_ticket_str}</div>"
+        if num_ticket_str else ""
+    )
+    ticket_linea_escpos = f'escpos += "Folio: {num_ticket_str}\\n";\n' if num_ticket_str else ""
+
+    items_html = "<br>".join(items_html_list)
+    fn_name = f"imprimirVentaMTP2_{key_suffix}"
+    status_id = f"estado_vta_mtp_{key_suffix}"
+
+    bluetooth_vta_html = f"""
+    <div style="background: #f9f9f9; padding: 15px; border-radius: 8px; border: 1px solid #ddd; max-width: 320px; font-family: 'Courier New', monospace;">
+        <div style="text-align: center; font-weight: bold; font-size: 14px;">TEXTILES CONCEPCION</div>
+        <div style="text-align: center; font-size: 11px; font-weight: bold;">*** {tipo_op_str.upper()} ***</div>
+        {banner_reimp_html}
+        {ticket_linea_html}
+        <div style="border-top: 1px dashed #000; margin: 6px 0;"></div>
+        <div style="text-align: center; font-size: 11px;">Sucursal: {sucursal_str}</div>
+        <div style="text-align: center; font-size: 11px;">Atendió: {atendido_str}</div>
+        <div style="text-align: center; font-size: 11px;">{fecha_str}</div>
+        <div style="border-top: 1px dashed #000; margin: 6px 0;"></div>
+        <div style="font-size: 11px;">Cliente: {cliente_str}</div>
+        <div style="border-top: 1px dashed #000; margin: 6px 0;"></div>
+        <div style="font-size: 11px;">
+            {items_html}
+        </div>
+        <div style="border-top: 1px dashed #000; margin: 6px 0;"></div>
+        <div style="font-size: 11px; font-weight: bold;">Total de piezas: {piezas_fmt}</div>
+        <div style="font-size: 11px;">
+            {pago_info_html}
+        </div>
+        <div style="border-top: 1px dashed #000; margin: 6px 0;"></div>
+        <div style="text-align: right; font-weight: bold; font-size: 13px;">TOTAL: {total_str}</div>
+        <div style="border-top: 1px dashed #000; margin: 6px 0;"></div>
+        
+        <div style="text-align: center; font-size: 11px; margin: 8px 0;">
+            <b>Tel: 246 757 61 27</b><br>
+            Horario: 11:00 am a 7:00 pm
+        </div>
+        
+        <div style="text-align: center; margin: 10px 0;">
+            <p style="font-size: 10px; margin-bottom: 4px;">Escanea para visitar nuestra web:</p>
+            <img src="https://api.qrserver.com/v1/create-qr-code/?size=120x120&data=https://textilanitmari.com" alt="QR Web" style="width: 100px; height: 100px;" />
+            <p style="font-size: 10px; font-weight: bold; margin-top: 4px;">www.textilanitmari.com</p>
+        </div>
+
+        <div style="text-align: center; font-size: 10px;">¡Gracias por su preferencia!</div>
+        
+        <br>
+        <div style="text-align: center;">
+            <button onclick="{fn_name}()" style="padding: 12px 18px; font-weight: bold; background: #2e7d32; color: white; border: none; border-radius: 6px; cursor: pointer; width: 100%;">
+                🖨️ Imprimir Ticket en MTP-2
+            </button>
+            <p id="{status_id}" style="margin-top: 8px; font-size: 12px; color: #333;"></p>
+        </div>
+    </div>
+
+    <script>
+    async function {fn_name}() {{
+        const estado = document.getElementById("{status_id}");
+        try {{
+            estado.innerText = "Conectando a impresora MTP-2...";
+            
+            const device = await navigator.bluetooth.requestDevice({{
+                acceptAllDevices: true,
+                optionalServices: [
+                    '0000ff00-0000-1000-8000-00805f9b34fb', 
+                    '00001101-0000-1000-8000-00805f9b34fb',
+                    '49535343-fe7d-4ae5-8fa9-9fafd205e455'
+                ]
+            }});
+
+            const server = await device.gatt.connect();
+            const services = await server.getPrimaryServices();
+            
+            let writeCharacteristic = null;
+            for (const service of services) {{
+                const characteristics = await service.getCharacteristics();
+                for (const char of characteristics) {{
+                    if (char.properties.write || char.properties.writeWithoutResponse) {{
+                        writeCharacteristic = char;
+                        break;
+                    }}
+                }}
+                if (writeCharacteristic) break;
+            }}
+
+            if (!writeCharacteristic) {{
+                throw new Error("No se encontró canal de escritura en la MTP-2.");
+            }}
+
+            estado.innerText = "Enviando ticket a MTP-2...";
+
+            let escpos = "\\x1B\\x40"; // Reset
+            escpos += "\\x1B\\x61\\x01"; // Centrar
+            escpos += "TEXTILES CONCEPCION\\n";
+            escpos += "*** {tipo_op_str.upper()} ***\\n";
+            {banner_reimp_escpos}
+            {ticket_linea_escpos}
+            escpos += "--------------------------------\\n";
+            escpos += "Sucursal: {sucursal_str}\\n";
+            escpos += "Atendio: {atendido_str}\\n";
+            escpos += "{fecha_str}\\n";
+            escpos += "--------------------------------\\n";
+            escpos += "\\x1B\\x61\\x00"; // Izquierda
+            escpos += "Cliente: {cliente_str}\\n";
+            escpos += "--------------------------------\\n";
+            
+            {lineas_js}
+
+            escpos += "--------------------------------\\n";
+            escpos += "Total de piezas: {piezas_fmt}\\n";
+            {pago_info_escpos}
+            escpos += "--------------------------------\\n";
+            escpos += "\\x1B\\x61\\x02"; // Derecha
+            escpos += "TOTAL: {total_str}\\n\\n";
+            
+            escpos += "\\x1B\\x61\\x01"; // Centrar
+            escpos += "Tel: 246 757 61 27\\n";
+            escpos += "Horario: 11:00 am a 7:00 pm\\n";
+            escpos += "Visita nuestra web:\\n";
+            escpos += "textilanitmari.com\\n";
+            escpos += "¡Gracias por su preferencia!\\n\\n\\n";
+
+            const encoder = new TextEncoder();
+            const data = encoder.encode(escpos);
+
+            const chunkSize = 100;
+            for (let i = 0; i < data.length; i += chunkSize) {{
+                const chunk = data.slice(i, i + chunkSize);
+                if (writeCharacteristic.properties.writeWithoutResponse) {{
+                    await writeCharacteristic.writeValueWithoutResponse(chunk);
+                }} else {{
+                    await writeCharacteristic.writeValue(chunk);
+                }}
+                await new Promise(resolve => setTimeout(resolve, 30));
+            }}
+
+            estado.innerText = "✅ ¡Ticket impreso con éxito en MTP-2!";
+        }} catch (error) {{
+            estado.innerText = "❌ Error: " + error.message;
+        }}
+    }}
+    </script>
+    """
+    components.html(bluetooth_vta_html, height=640)
 
 
 def _inicializar_agotados(df_catalogo):
@@ -124,7 +395,7 @@ def mostrar(df_catalogo, monto_mayoreo_1, monto_mayoreo_2, monto_especial, sucur
     # --- VALIDACIÓN DE HORARIO EN ZONA HORARIA DE MÉXICO ---
     zona_mx = zoneinfo.ZoneInfo("America/Mexico_City")
     ahora_actual = datetime.now(zona_mx)
-    hora_actual = ahora_actual.hour  # 0 a 23 hrs
+    hora_actual = ahora_actual.hour
     anio_actual = ahora_actual.year
 
     horario_permitido = 8 <= hora_actual < 19
@@ -182,7 +453,7 @@ def mostrar(df_catalogo, monto_mayoreo_1, monto_mayoreo_2, monto_especial, sucur
                 df_cte_prev = df_ventas_hist[df_ventas_hist["Cliente"].astype(str).str.strip().str.lower() == cliente.strip().lower()]
                 if "Total_Venta" in df_cte_prev.columns:
                     total_compras_historico_cliente = pd.to_numeric(df_cte_prev["Total_Venta"], errors='coerce').sum()
-        except:
+        except Exception:
             total_compras_historico_cliente = 0.0
 
     if "carrito" not in st.session_state:
@@ -221,7 +492,6 @@ def mostrar(df_catalogo, monto_mayoreo_1, monto_mayoreo_2, monto_especial, sucur
     else:
         df_filtrado = df_catalogo
 
-    # Advertencia general si al buscar aparece al menos un artículo agotado
     if busqueda_texto.strip() != "" and not df_filtrado.empty:
         skus_filtrados_agotados = [
             f"{str(r['SKU'])} - {str(r['Producto'])}"
@@ -321,6 +591,7 @@ def mostrar(df_catalogo, monto_mayoreo_1, monto_mayoreo_2, monto_especial, sucur
                 st.info(f"⭐ **¡Umbral Mayoreo 1 Alcanzado!** Subtotal regular: ${monto_bruto_total:,.2f} MXN. **Todos los productos adoptan Mayoreo 1.**")
 
         total_general = 0.0
+        total_piezas_carrito = 0
         indices_a_eliminar = []
 
         for idx, item in enumerate(st.session_state.carrito):
@@ -337,6 +608,7 @@ def mostrar(df_catalogo, monto_mayoreo_1, monto_mayoreo_2, monto_especial, sucur
 
             total_linea = precio_unitario * item["Cantidad"]
             total_general += total_linea
+            total_piezas_carrito += int(item["Cantidad"])
 
             cols_fila = st.columns([1.2, 3, 1.2, 1.2, 1.2])
             cols_fila[0].write(f"**{item['SKU']}**")
@@ -354,7 +626,7 @@ def mostrar(df_catalogo, monto_mayoreo_1, monto_mayoreo_2, monto_especial, sucur
             st.rerun()
 
         st.markdown("---")
-        st.markdown(f"### 💰 **Total a Pagar / Cotizar:** `${total_general:,.2f} MXN`")
+        st.markdown(f"**Total de piezas:** `{total_piezas_carrito}` | ### 💰 **Total a Pagar / Cotizar:** `${total_general:,.2f} MXN`")
 
         # --- CAMPO NÚMERO DE TICKET AUTOMÁTICO ---
         st.markdown("### 🔢 Folio de Ticket")
@@ -492,7 +764,8 @@ def mostrar(df_catalogo, monto_mayoreo_1, monto_mayoreo_2, monto_especial, sucur
                         "metodo_pago": metodo_pago,
                         "monto_recibido": monto_recibido,
                         "cambio": cambio,
-                        "referencia": referencia_pago
+                        "referencia": referencia_pago,
+                        "es_reimpresion": False,
                     }
                     
                     partes_t = numero_ticket.strip().split("-")
@@ -507,178 +780,54 @@ def mostrar(df_catalogo, monto_mayoreo_1, monto_mayoreo_2, monto_especial, sucur
     else:
         st.info("El carrito está vacío. Agrega productos arriba.")
 
+    # --- REIMPRESIÓN DE TICKETS ANTERIORES ---
+    st.markdown("---")
+    with st.expander("🔁 Reimprimir un Ticket Anterior (por Folio)"):
+        df_hist_reimp = obtener_historial_ventas()
+        folios_disponibles = []
+        if not df_hist_reimp.empty and "Numero_Ticket" in df_hist_reimp.columns:
+            folios_unicos = (
+                df_hist_reimp["Numero_Ticket"]
+                .dropna()
+                .astype(str)
+                .str.strip()
+                .unique()
+                .tolist()
+            )
+            folios_disponibles = [f for f in reversed(folios_unicos) if f and f.lower() != "nan"]
+
+        col_r1, col_r2 = st.columns([2.5, 1.5])
+        with col_r1:
+            if folios_disponibles:
+                folio_a_reimprimir = st.selectbox(
+                    "Selecciona el Folio de Ticket a reimprimir:",
+                    options=folios_disponibles,
+                    key="select_folio_reimprimir"
+                )
+            else:
+                folio_a_reimprimir = st.text_input(
+                    "Escribe el Folio de Ticket (ej. TCK-2026-1):",
+                    key="input_folio_reimprimir"
+                )
+        with col_r2:
+            st.write("")
+            st.write("")
+            if st.button("📄 Cargar Ticket para Reimprimir", use_container_width=True, key="btn_cargar_reimp"):
+                ticket_rec = construir_ticket_desde_historial(folio_a_reimprimir)
+                if ticket_rec:
+                    st.session_state.ultimo_ticket = ticket_rec
+                    st.rerun()
+                else:
+                    st.error(f"No se encontró el folio '{folio_a_reimprimir}' en el historial.")
+
     # --- VISUALIZADOR Y BOTÓN DE IMPRESIÓN BLUETOOTH MTP-2 ---
     if "ultimo_ticket" in st.session_state and st.session_state.ultimo_ticket:
         t = st.session_state.ultimo_ticket
         st.markdown("---")
         st.markdown("### 🖨️ Ticket Generado - Impresión Bluetooth MTP-2")
-        
-        lineas_js = ""
-        for itm in t["items"]:
-            prod_clean = str(itm['Producto']).replace('"', '\\"')
-            lineas_js += f'escpos += "{prod_clean}\\n";\n'
-            lineas_js += f'escpos += "  Cant: {int(itm["Cantidad"])} | Total: ${itm["Total_Venta"]:,.2f}\\n";\n'
 
-        sucursal_str = str(t['sucursal'])
-        atendido_str = str(t.get('atendido_por', usuario_actual))
-        fecha_str = str(t['fecha'])
-        cliente_str = str(t['cliente'])
-        num_ticket_str = str(t.get('numero_ticket', ''))
-        total_str = f"${t['total']:,.2f}"
-        tipo_op_str = str(t.get('tipo_operacion', 'VENTA'))
-        metodo_pago_str = str(t.get('metodo_pago', 'N/A'))
-        monto_recibido_val = float(t.get('monto_recibido', t['total']))
-        cambio_val = float(t.get('cambio', 0.0))
+        renderizar_ticket_bluetooth_mtp2(t, usuario_fallback=usuario_actual, key_suffix="ventas")
 
-        pago_info_html = ""
-        pago_info_escpos = ""
-        if "Venta" in tipo_op_str:
-            pago_info_html += f"Método: {metodo_pago_str}<br>"
-            pago_info_escpos += f"Metodo: {metodo_pago_str}\\n"
-            if "Efectivo" in metodo_pago_str:
-                pago_info_html += f"Recibido: ${monto_recibido_val:,.2f}<br>Cambio:${cambio_val:,.2f}<br>"
-                pago_info_escpos += f"Recibido: ${monto_recibido_val:,.2f}\\nCambio:${cambio_val:,.2f}\\n"
-
-        ticket_linea_html = f"<div style='text-align: center; font-size: 12px; font-weight: bold; margin: 4px 0;'>Folio: {num_ticket_str}</div>" if num_ticket_str else ""
-        ticket_linea_escpos = f"Folio: {num_ticket_str}\\n" if num_ticket_str else ""
-
-        items_html = '<br>'.join([f"{itm['Producto']}<br>&nbsp;&nbsp;Cant: {int(itm['Cantidad'])} | Total: ${itm['Total_Venta']:,.2f}" for itm in t['items']])
-
-        bluetooth_vta_html = f"""
-        <div style="background: #f9f9f9; padding: 15px; border-radius: 8px; border: 1px solid #ddd; max-width: 320px; font-family: 'Courier New', monospace;">
-            <div style="text-align: center; font-weight: bold; font-size: 14px;">TEXTILES CONCEPCION</div>
-            <div style="text-align: center; font-size: 11px; font-weight: bold;">*** {tipo_op_str.upper()} ***</div>
-            {ticket_linea_html}
-            <div style="border-top: 1px dashed #000; margin: 6px 0;"></div>
-            <div style="text-align: center; font-size: 11px;">Sucursal: {sucursal_str}</div>
-            <div style="text-align: center; font-size: 11px;">Atendió: {atendido_str}</div>
-            <div style="text-align: center; font-size: 11px;">{fecha_str}</div>
-            <div style="border-top: 1px dashed #000; margin: 6px 0;"></div>
-            <div style="font-size: 11px;">Cliente: {cliente_str}</div>
-            <div style="border-top: 1px dashed #000; margin: 6px 0;"></div>
-            <div style="font-size: 11px;">
-                {items_html}
-            </div>
-            <div style="border-top: 1px dashed #000; margin: 6px 0;"></div>
-            <div style="font-size: 11px;">
-                {pago_info_html}
-            </div>
-            <div style="border-top: 1px dashed #000; margin: 6px 0;"></div>
-            <div style="text-align: right; font-weight: bold; font-size: 13px;">TOTAL: {total_str}</div>
-            <div style="border-top: 1px dashed #000; margin: 6px 0;"></div>
-            
-            <!-- Datos de contacto y horario -->
-            <div style="text-align: center; font-size: 11px; margin: 8px 0;">
-                <b>Tel: 246 757 61 27</b><br>
-                Horario: 11:00 am a 7:00 pm
-            </div>
-            
-            <!-- Vista previa del código QR con textilanitmari.com -->
-            <div style="text-align: center; margin: 10px 0;">
-                <p style="font-size: 10px; margin-bottom: 4px;">Escanea para visitar nuestra web:</p>
-                <img src="https://api.qrserver.com/v1/create-qr-code/?size=120x120&data=https://textilanitmari.com" alt="QR Web" style="width: 100px; height: 100px;" />
-                <p style="font-size: 10px; font-weight: bold; margin-top: 4px;">www.textilanitmari.com</p>
-            </div>
-
-            <div style="text-align: center; font-size: 10px;">¡Gracias por su preferencia!</div>
-            
-            <br>
-            <div style="text-align: center;">
-                <button onclick="imprimirVentaMTP2()" style="padding: 12px 18px; font-weight: bold; background: #2e7d32; color: white; border: none; border-radius: 6px; cursor: pointer; width: 100%;">
-                    🦷 Imprimir Ticket en MTP-2
-                </button>
-                <p id="estado_vta_mtp" style="margin-top: 8px; font-size: 12px; color: #333;"></p>
-            </div>
-        </div>
-
-        <script>
-        async function imprimirVentaMTP2() {{
-            const estado = document.getElementById("estado_vta_mtp");
-            try {{
-                estado.innerText = "Conectando a impresora MTP-2...";
-                
-                const device = await navigator.bluetooth.requestDevice({{
-                    acceptAllDevices: true,
-                    optionalServices: [
-                        '0000ff00-0000-1000-8000-00805f9b34fb', 
-                        '00001101-0000-1000-8000-00805f9b34fb',
-                        '49535343-fe7d-4ae5-8fa9-9fafd205e455'
-                    ]
-                }});
-
-                const server = await device.gatt.connect();
-                const services = await server.getPrimaryServices();
-                
-                let writeCharacteristic = null;
-                for (const service of services) {{
-                    const characteristics = await service.getCharacteristics();
-                    for (const char of characteristics) {{
-                        if (char.properties.write || char.properties.writeWithoutResponse) {{
-                            writeCharacteristic = char;
-                            break;
-                        }}
-                    }}
-                    if (writeCharacteristic) break;
-                }}
-
-                if (!writeCharacteristic) {{
-                    throw new Error("No se encontró canal de escritura en la MTP-2.");
-                }}
-
-                estado.innerText = "Enviando ticket a MTP-2...";
-
-                let escpos = "\\x1B\\x40"; // Reset
-                escpos += "\\x1B\\x61\\x01"; // Centrar
-                escpos += "TEXTILES CONCEPCION\\n";
-                escpos += "*** {tipo_op_str.upper()} ***\\n";
-                {f'escpos += "{ticket_linea_escpos}\\n";' if num_ticket_str else ''}
-                escpos += "--------------------------------\\n";
-                escpos += "Sucursal: {sucursal_str}\\n";
-                escpos += "Atendio: {atendido_str}\\n";
-                escpos += "{fecha_str}\\n";
-                escpos += "--------------------------------\\n";
-                escpos += "\\x1B\\x61\\x00"; // Izquierda
-                escpos += "Cliente: {cliente_str}\\n";
-                escpos += "--------------------------------\\n";
-                
-                {lineas_js}
-
-                escpos += "--------------------------------\\n";
-                escpos += "{pago_info_escpos}";
-                escpos += "--------------------------------\\n";
-                escpos += "\\x1B\\x61\\x02"; // Derecha
-                escpos += "TOTAL: {total_str}\\n\\n";
-                
-                escpos += "\\x1B\\x61\\x01"; // Centrar
-                escpos += "Tel: 246 757 61 27\\n";
-                escpos += "Horario: 11:00 am a 7:00 pm\\n";
-                escpos += "Visita nuestra web:\\n";
-                escpos += "textilanitmari.com\\n";
-                escpos += "¡Gracias por su preferencia!\\n\\n\\n";
-
-                const encoder = new TextEncoder();
-                const data = encoder.encode(escpos);
-
-                const chunkSize = 100;
-                for (let i = 0; i < data.length; i += chunkSize) {{
-                    const chunk = data.slice(i, i + chunkSize);
-                    if (writeCharacteristic.properties.writeWithoutResponse) {{
-                        await writeCharacteristic.writeValueWithoutResponse(chunk);
-                    }} else {{
-                        await writeCharacteristic.writeValue(chunk);
-                    }}
-                    await new Promise(resolve => setTimeout(resolve, 30));
-                }}
-
-                estado.innerText = "✅ ¡Ticket impreso con éxito en MTP-2!";
-            }} catch (error) {{
-                estado.innerText = "❌ Error: " + error.message;
-            }}
-        }}
-        </script>
-        """
-        components.html(bluetooth_vta_html, height=620)
-        
         if st.button("✖️ Cerrar Vista y Nuevo Ticket"):
             del st.session_state.ultimo_ticket
             st.rerun()
