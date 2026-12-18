@@ -2,9 +2,13 @@ import streamlit as st
 import pandas as pd
 from datetime import datetime
 import zoneinfo
-import os
 import streamlit.components.v1 as components
-from .base_datos import obtener_clientes_recurrentes_lista, guardar_venta_db, obtener_historial_ventas, VENTAS_FILE, conectar_db
+from .base_datos import (
+    obtener_clientes_recurrentes_lista,
+    guardar_venta_db,
+    obtener_historial_ventas,
+    conectar_db,
+)
 
 
 def _normalizar_columna_ticket(df):
@@ -18,15 +22,115 @@ def _normalizar_columna_ticket(df):
     return None
 
 
+def _cargar_clientes_y_estadisticas():
+    """
+    Construye una lista unificada de todos los clientes (recurrentes + historial de ventas + recién agregados)
+    con su conteo de visitas (tickets distintos) y total facturado.
+    """
+    stats = {}  # {nombre_normalizado: {"Cliente": str, "Visitas": int, "Total_Facturado": float, "Tickets": set()}}
+
+    def _asegurar_cliente(nombre_raw):
+        nombre = str(nombre_raw).strip()
+        if not nombre or nombre.lower() in ("nan", "none"):
+            return None
+        clave = nombre.lower()
+        if clave not in stats:
+            stats[clave] = {
+                "Cliente": nombre,
+                "Visitas": 0,
+                "Total_Facturado": 0.0,
+                "Tickets": set(),
+            }
+        return clave
+
+    # 1. Clientes recurrentes existentes
+    try:
+        for c in obtener_clientes_recurrentes_lista() or []:
+            _asegurar_cliente(c)
+    except Exception:
+        pass
+
+    # 2. Clientes agregados manualmente en esta sesión
+    for c in st.session_state.get("clientes_nuevos_sesion", []):
+        _asegurar_cliente(c)
+
+    # 3. Calcular visitas (tickets únicos) y facturación desde el historial de ventas
+    try:
+        df_hist = obtener_historial_ventas()
+        if df_hist is not None and not df_hist.empty and "Cliente" in df_hist.columns:
+            col_tk = _normalizar_columna_ticket(df_hist)
+            for idx, row in df_hist.iterrows():
+                clave = _asegurar_cliente(row.get("Cliente", ""))
+                if not clave:
+                    continue
+                total_v = float(pd.to_numeric(row.get("Total_Venta", 0.0), errors="coerce") or 0.0)
+                stats[clave]["Total_Facturado"] += total_v
+                folio = str(row.get(col_tk, f"row_{idx}")).strip() if col_tk else f"row_{idx}"
+                stats[clave]["Tickets"].add(folio)
+    except Exception:
+        pass
+
+    # 4. Sumar ventas recientes guardadas en la sesión actual (por si la BD tarda en refrescar)
+    for tk_folio, tk_obj in st.session_state.get("ventas_sesion_recientes", {}).items():
+        clave = _asegurar_cliente(tk_obj.get("cliente", ""))
+        if clave and str(tk_folio).strip() not in stats[clave]["Tickets"]:
+            stats[clave]["Tickets"].add(str(tk_folio).strip())
+            stats[clave]["Total_Facturado"] += float(tk_obj.get("total", 0.0))
+
+    # Construir DataFrame ordenado por facturación
+    filas = []
+    for data in stats.values():
+        visitas = len(data["Tickets"])
+        filas.append({
+            "Cliente": data["Cliente"],
+            "Visitas": visitas,
+            "Total_Facturado": float(data["Total_Facturado"]),
+            "Tipo": "⭐ Recurrente" if visitas >= 3 else "👤 Cliente",
+        })
+
+    if not filas:
+        return pd.DataFrame(columns=["Cliente", "Visitas", "Total_Facturado", "Tipo"])
+
+    df_stats = pd.DataFrame(filas)
+    df_stats = df_stats.sort_values(by=["Total_Facturado", "Visitas"], ascending=[False, False]).reset_index(drop=True)
+    return df_stats
+
+
+def _guardar_cliente_en_bd_si_existe(nombre_cliente):
+    """Intenta registrar un nuevo cliente en la tabla clientes si existe en SQLite/Turso."""
+    nombre_limpio = str(nombre_cliente).strip()
+    if not nombre_limpio or nombre_limpio.lower() == "público general":
+        return
+
+    if "clientes_nuevos_sesion" not in st.session_state:
+        st.session_state.clientes_nuevos_sesion = []
+    if nombre_limpio not in st.session_state.clientes_nuevos_sesion:
+        st.session_state.clientes_nuevos_sesion.append(nombre_limpio)
+
+    try:
+        tipo, conn = conectar_db()
+        if tipo == "turso":
+            conn.execute(
+                "INSERT OR IGNORE INTO clientes (Nombre) VALUES (?);",
+                (nombre_limpio,)
+            )
+        else:
+            cur = conn.cursor()
+            cur.execute(
+                "INSERT OR IGNORE INTO clientes (Nombre) VALUES (?);",
+                (nombre_limpio,)
+            )
+            conn.commit()
+    except Exception:
+        # Si la tabla no tiene esa columna o nombre, ya quedó respaldado en clientes_nuevos_sesion
+        pass
+
+
 def obtener_siguiente_folio(anio_actual):
-    """
-    Determina el próximo número consecutivo real revisando tanto la base de datos/CSV
-    como el registro local de sesión para evitar que el folio se repita al iniciar sesión.
-    """
+    """Determina el próximo consecutivo real revisando BD/CSV y la sesión."""
     consecutivos = []
     prefijo_anio = f"TCK-{anio_actual}-"
 
-    # 1. Revisar historial en base de datos / CSV
     try:
         df_hist = obtener_historial_ventas()
         col_tk = _normalizar_columna_ticket(df_hist)
@@ -40,7 +144,6 @@ def obtener_siguiente_folio(anio_actual):
     except Exception:
         pass
 
-    # 2. Consulta directa de respaldo a Turso/SQLite si obtener_historial_ventas() vino vacío
     if not consecutivos:
         try:
             tipo, conn = conectar_db()
@@ -68,7 +171,6 @@ def obtener_siguiente_folio(anio_actual):
         except Exception:
             pass
 
-    # 3. Revisar tickets guardados en esta misma sesión
     for tk_mem in st.session_state.get("ventas_sesion_recientes", {}).keys():
         t_limpio = str(tk_mem).strip().upper()
         if t_limpio.startswith(prefijo_anio):
@@ -80,14 +182,11 @@ def obtener_siguiente_folio(anio_actual):
 
 
 def construir_ticket_desde_historial(folio_buscar):
-    """
-    Busca un folio (ej. TCK-2026-1) primero en sesión reciente y luego en la BD/CSV.
-    """
+    """Busca un folio primero en sesión reciente y luego en la BD/CSV."""
     folio_limpio = str(folio_buscar).strip()
     if not folio_limpio:
         return None
 
-    # 1. Buscar primero en tickets recientes de esta sesión
     recientes = st.session_state.get("ventas_sesion_recientes", {})
     for k, v in recientes.items():
         if str(k).strip().lower() == folio_limpio.lower():
@@ -95,7 +194,6 @@ def construir_ticket_desde_historial(folio_buscar):
             copia["es_reimpresion"] = True
             return copia
 
-    # 2. Buscar en obtener_historial_ventas()
     df_hist = obtener_historial_ventas()
     col_tk = _normalizar_columna_ticket(df_hist)
     df_tck = pd.DataFrame()
@@ -103,7 +201,6 @@ def construir_ticket_desde_historial(folio_buscar):
     if col_tk is not None:
         df_tck = df_hist[df_hist[col_tk].astype(str).str.strip().str.lower() == folio_limpio.lower()].copy()
 
-    # 3. Consulta directa a BD si no apareció en el DataFrame en caché
     if df_tck.empty:
         try:
             tipo, conn = conectar_db()
@@ -461,90 +558,26 @@ def mostrar(df_catalogo, monto_mayoreo_1, monto_mayoreo_2, monto_especial, sucur
         st.session_state.ventas_sesion_recientes = {}
     if "carrito" not in st.session_state:
         st.session_state.carrito = []
+    if "cliente_activo_nombre" not in st.session_state:
+        st.session_state.cliente_activo_nombre = "Público General"
 
     usuario_actual = st.session_state.get("username", st.session_state.get("usuario", "Mostrador"))
     zona_mx = zoneinfo.ZoneInfo("America/Mexico_City")
     ahora_actual = datetime.now(zona_mx)
     anio_actual = ahora_actual.year
-    horario_permitido = 8 <= ahora_actual.hour < 19
+    horario_real_permitido = 8 <= ahora_actual.hour < 19
 
-    if not horario_permitido:
-        st.warning(f"⏰ **Horario de ventas cerrado.** Disponible de **8:00 AM a 7:00 PM**. (Hora actual: {ahora_actual.strftime('%I:%M %p')})")
-
-    # --- FOLIO SIEMPRE ACTUALIZADO (EVITA QUE SE REPITA AL INICIAR SESIÓN) ---
+    # --- FOLIO SIEMPRE ACTUALIZADO ---
     if "numero_ticket_auto" not in st.session_state:
         st.session_state.numero_ticket_auto = f"TCK-{anio_actual}-{obtener_siguiente_folio(anio_actual)}"
 
-    # --- PANEL DE VENTAS EN ESPERA (PARA ATENDER 2 O MÁS CLIENTES A LA VEZ) ---
-    if st.session_state.ventas_en_espera:
-        st.markdown("### ⏸️ Ventas Guardadas en Espera")
-        for idx_esp, v_esp in enumerate(st.session_state.ventas_en_espera):
-            c_e1, c_e2, c_e3 = st.columns([3, 1.5, 1])
-            with c_e1:
-                st.info(f"**{v_esp['cliente']}** · {v_esp['piezas']} pza(s) · **${v_esp['total_est']:,.2f}** · _{v_esp['hora']}_")
-            with c_e2:
-                if st.button("▶️ Retomar", key=f"retomar_esp_{idx_esp}", use_container_width=True):
-                    if st.session_state.carrito:
-                        st.session_state.ventas_en_espera.append({
-                            "cliente": st.session_state.get("cliente_actual_memo", "Público General"),
-                            "carrito": list(st.session_state.carrito),
-                            "piezas": sum(int(i["Cantidad"]) for i in st.session_state.carrito),
-                            "total_est": sum(float(i["Cantidad"]) * float(i["Precio_Menudeo"]) for i in st.session_state.carrito),
-                            "hora": datetime.now(zona_mx).strftime("%I:%M %p"),
-                        })
-                    st.session_state.carrito = list(v_esp["carrito"])
-                    st.session_state.cliente_retomado = v_esp["cliente"]
-                    st.session_state.ventas_en_espera.pop(idx_esp)
-                    st.rerun()
-            with c_e3:
-                if st.button("🗑️", key=f"borrar_esp_{idx_esp}", use_container_width=True):
-                    st.session_state.ventas_en_espera.pop(idx_esp)
-                    st.rerun()
-        st.markdown("---")
-
-    lista_recurrentes_nombres = obtener_clientes_recurrentes_lista()
-
-    tipo_cliente = st.radio(
-        "1️⃣ Tipo de Cliente:",
-        ["⭐ Cliente Recurrente (Lista)", "🆕 Nuevo Cliente / General"],
-        horizontal=True
-    )
-
-    valor_cliente_default = st.session_state.pop("cliente_retomado", None)
-    if tipo_cliente == "⭐ Cliente Recurrente (Lista)" and lista_recurrentes_nombres:
-        idx_def = lista_recurrentes_nombres.index(valor_cliente_default) if valor_cliente_default in lista_recurrentes_nombres else 0
-        cliente = st.selectbox("Selecciona el Cliente Recurrente:", options=lista_recurrentes_nombres, index=idx_def)
-    else:
-        cliente = st.text_input("Nombre del Cliente / Negocio", value=valor_cliente_default or "Público General")
-
-    st.session_state.cliente_actual_memo = cliente.strip()
-    es_cliente_recurrente_preferente = (cliente.strip().lower() in [c.lower() for c in lista_recurrentes_nombres]) and (cliente.strip().lower() != "público general")
-
-    if es_cliente_recurrente_preferente:
-        st.success(f"⭐ **Cliente Recurrente:** '{cliente.strip()}' · **Mayoreo 1 garantizado** desde 1 pieza.")
-
-    total_compras_historico_cliente = 0.0
-    if cliente.strip().lower() != "público general":
-        try:
-            df_ventas_hist = obtener_historial_ventas()
-            if not df_ventas_hist.empty and "Cliente" in df_ventas_hist.columns:
-                df_cte_prev = df_ventas_hist[df_ventas_hist["Cliente"].astype(str).str.strip().str.lower() == cliente.strip().lower()]
-                if "Total_Venta" in df_cte_prev.columns:
-                    total_compras_historico_cliente = pd.to_numeric(df_cte_prev["Total_Venta"], errors='coerce').sum()
-        except Exception:
-            total_compras_historico_cliente = 0.0
-
-    def obtener_nivel_por_monto(monto, es_recurrente):
-        if monto >= monto_especial:
-            return "Especial / Distribuidor (Precio 4)"
-        elif monto >= monto_mayoreo_2:
-            return "Mayoreo Nivel 2 (Precio 3)"
-        elif monto >= monto_mayoreo_1 or es_recurrente:
-            return "Mayoreo Nivel 1 (Precio 2)"
-        else:
-            return "Menudeo (Precio 1)"
-
-    with st.expander("⚙️ Opciones avanzadas (Mayoreo manual / Agotados / Folio)", expanded=False):
+    # --- OPCIONES AVANZADAS (INCLUYE MODO PRUEBA FUERA DE HORARIO) ---
+    with st.expander("⚙️ Opciones avanzadas (Modo prueba / Mayoreo manual / Agotados / Folio)", expanded=False):
+        modo_prueba_horario = st.toggle(
+            "🧪 Modo prueba (permitir ventas fuera de horario)",
+            value=False,
+            help="Actívalo solo si estás probando el sistema fuera del horario de 8:00 AM a 7:00 PM."
+        )
         col_adv1, col_adv2 = st.columns(2)
         with col_adv1:
             permitir_manual = st.toggle("🔓 Forzar Nivel de Mayoreo Manual", value=False)
@@ -560,6 +593,120 @@ def mostrar(df_catalogo, monto_mayoreo_1, monto_mayoreo_2, monto_especial, sucur
                 _modal_gestionar_agotados(df_catalogo)
 
         numero_ticket = st.text_input("🔢 Folio de Ticket Asignado:", value=st.session_state.numero_ticket_auto)
+
+    horario_permitido = horario_real_permitido or modo_prueba_horario
+    if not horario_real_permitido and not modo_prueba_horario:
+        st.warning(f"⏰ **Horario de ventas cerrado** (8:00 AM a 7:00 PM). Hora actual: **{ahora_actual.strftime('%I:%M %p')}**. Si estás haciendo pruebas, activa **🧪 Modo prueba** en *Opciones avanzadas*.")
+
+    # --- PANEL DE VENTAS EN ESPERA ---
+    if st.session_state.ventas_en_espera:
+        st.markdown("### ⏸️ Ventas Guardadas en Espera")
+        for idx_esp, v_esp in enumerate(st.session_state.ventas_en_espera):
+            c_e1, c_e2, c_e3 = st.columns([3, 1.5, 1])
+            with c_e1:
+                st.info(f"**{v_esp['cliente']}** · {v_esp['piezas']} pza(s) · **${v_esp['total_est']:,.2f}** · _{v_esp['hora']}_")
+            with c_e2:
+                if st.button("▶️ Retomar", key=f"retomar_esp_{idx_esp}", use_container_width=True):
+                    if st.session_state.carrito:
+                        st.session_state.ventas_en_espera.append({
+                            "cliente": st.session_state.cliente_activo_nombre,
+                            "carrito": list(st.session_state.carrito),
+                            "piezas": sum(int(i["Cantidad"]) for i in st.session_state.carrito),
+                            "total_est": sum(float(i["Cantidad"]) * float(i["Precio_Menudeo"]) for i in st.session_state.carrito),
+                            "hora": datetime.now(zona_mx).strftime("%I:%M %p"),
+                        })
+                    st.session_state.carrito = list(v_esp["carrito"])
+                    st.session_state.cliente_activo_nombre = v_esp["cliente"]
+                    st.session_state.ventas_en_espera.pop(idx_esp)
+                    st.rerun()
+            with c_e3:
+                if st.button("🗑️", key=f"borrar_esp_{idx_esp}", use_container_width=True):
+                    st.session_state.ventas_en_espera.pop(idx_esp)
+                    st.rerun()
+        st.markdown("---")
+
+    # --- PASO 1: BUSCADOR RÁPIDO DE CLIENTES (SIN DESPLEGABLE GIGANTE) ---
+    df_clientes_stats = _cargar_clientes_y_estadisticas()
+
+    st.markdown("### 1️⃣ Cliente")
+    col_cli_busq, col_cli_gen = st.columns([3, 1.2])
+    with col_cli_busq:
+        texto_buscar_cli = st.text_input(
+            "Buscar o escribir nuevo cliente:",
+            placeholder="Escribe 2+ letras para buscar o el nombre completo...",
+            key="buscador_rapido_cliente",
+        )
+    with col_cli_gen:
+        st.write("")
+        if st.button("👤 Público Gral.", use_container_width=True):
+            st.session_state.cliente_activo_nombre = "Público General"
+            st.rerun()
+
+    if texto_buscar_cli.strip():
+        q_cli = texto_buscar_cli.strip()
+        coincidencias = df_clientes_stats[
+            df_clientes_stats["Cliente"].str.contains(q_cli, case=False, na=False)
+        ] if not df_clientes_stats.empty else pd.DataFrame()
+
+        if not coincidencias.empty:
+            st.caption("Toca un cliente para seleccionarlo:")
+            cols_sug = st.columns(min(3, len(coincidencias.head(3))))
+            for i_s, (_, row_s) in enumerate(coincidencias.head(3).iterrows()):
+                nom_s = row_s["Cliente"]
+                vis_s = int(row_s["Visitas"])
+                if cols_sug[i_s].button(f"{nom_s} ({vis_s} vis.)", key=f"sug_cli_{i_s}_{nom_s}", use_container_width=True):
+                    st.session_state.cliente_activo_nombre = nom_s
+                    st.rerun()
+
+        existe_exacto = (
+            not df_clientes_stats.empty
+            and (df_clientes_stats["Cliente"].str.lower() == q_cli.lower()).any()
+        )
+        if not existe_exacto:
+            if st.button(f"➕ Agregar '{q_cli}' a la lista de clientes", type="primary", use_container_width=True):
+                _guardar_cliente_en_bd_si_existe(q_cli)
+                st.session_state.cliente_activo_nombre = q_cli
+                st.toast(f"✅ Cliente '{q_cli}' agregado a tu lista.")
+                st.rerun()
+
+    cliente = st.session_state.cliente_activo_nombre
+    visitas_cli_actual = 0
+    total_compras_historico_cliente = 0.0
+    if not df_clientes_stats.empty and cliente.strip().lower() != "público general":
+        fila_c = df_clientes_stats[df_clientes_stats["Cliente"].str.lower() == cliente.strip().lower()]
+        if not fila_c.empty:
+            visitas_cli_actual = int(fila_c.iloc[0]["Visitas"])
+            total_compras_historico_cliente = float(fila_c.iloc[0]["Total_Facturado"])
+
+    es_cliente_recurrente_preferente = (visitas_cli_actual >= 3) and (cliente.strip().lower() != "público general")
+
+    if cliente.strip().lower() == "público general":
+        st.info("Cliente activo: **Público General**")
+    elif es_cliente_recurrente_preferente:
+        st.success(f"⭐ **{cliente}** · **{visitas_cli_actual} visitas** · Facturado: **${total_compras_historico_cliente:,.2f}** (Mayoreo 1 garantizado)")
+    else:
+        st.info(f"👤 **{cliente}** · **{visitas_cli_actual} visita(s)** · Facturado: **${total_compras_historico_cliente:,.2f}**")
+
+    # Ranking de visitas y facturación (colapsado para no saturar el celular)
+    with st.expander(f"🏆 Ranking de Clientes — Visitas y Facturación ({len(df_clientes_stats)})", expanded=False):
+        if not df_clientes_stats.empty:
+            st.dataframe(
+                df_clientes_stats[["Cliente", "Visitas", "Total_Facturado", "Tipo"]],
+                use_container_width=True,
+                hide_index=True,
+            )
+        else:
+            st.caption("Aún no hay clientes registrados.")
+
+    def obtener_nivel_por_monto(monto, es_recurrente):
+        if monto >= monto_especial:
+            return "Especial / Distribuidor (Precio 4)"
+        elif monto >= monto_mayoreo_2:
+            return "Mayoreo Nivel 2 (Precio 3)"
+        elif monto >= monto_mayoreo_1 or es_recurrente:
+            return "Mayoreo Nivel 1 (Precio 2)"
+        else:
+            return "Menudeo (Precio 1)"
 
     # --- PASO 2: BÚSQUEDA Y AGREGAR ---
     st.markdown("### 2️⃣ Agregar Productos")
@@ -731,7 +878,7 @@ def mostrar(df_catalogo, monto_mayoreo_1, monto_mayoreo_2, monto_especial, sucur
                 st.rerun()
 
         with col_acc2:
-            if st.button("⏸️ Guardar en Espera", use_container_width=True, help="Pausa esta venta para atender a otro cliente y retomarla después."):
+            if st.button("⏸️ Guardar en Espera", use_container_width=True):
                 st.session_state.ventas_en_espera.append({
                     "cliente": cliente.strip(),
                     "carrito": list(st.session_state.carrito),
@@ -789,6 +936,9 @@ def mostrar(df_catalogo, monto_mayoreo_1, monto_mayoreo_2, monto_especial, sucur
                 exito = guardar_venta_db(df_final_venta) if tipo_operacion == "🛒 Venta Confirmada" else True
 
                 if exito:
+                    # Asegurar que el cliente quede en la lista general
+                    _guardar_cliente_en_bd_si_existe(cliente.strip())
+
                     ticket_obj = {
                         "tipo_operacion": tipo_operacion,
                         "numero_ticket": numero_ticket.strip(),
@@ -830,7 +980,7 @@ def mostrar(df_catalogo, monto_mayoreo_1, monto_mayoreo_2, monto_especial, sucur
                     st.session_state.ultimo_ticket = tk_enc
                     st.rerun()
                 else:
-                    st.error(f"No se encontró el folio '{folio_input}'. Verifica que esté bien escrito.")
+                    st.error(f"No se encontró el folio '{folio_input}'.")
 
     # --- VISUALIZADOR DE TICKET + CAMBIO RÁPIDO (15 MIN) VS DEVOLUCIÓN ---
     if "ultimo_ticket" in st.session_state and st.session_state.ultimo_ticket:
@@ -844,7 +994,7 @@ def mostrar(df_catalogo, monto_mayoreo_1, monto_mayoreo_2, monto_especial, sucur
             if minutos_pasados <= 15:
                 restante = int(max(1, 15 - minutos_pasados))
                 with st.expander(f"✏️ Cambio de último minuto (quedan {restante} min antes de requerir devolución)"):
-                    st.caption("El cliente puede regresar un artículo de este ticket mientras sigas dentro de los 15 minutos posteriores a la compra.")
+                    st.caption("El cliente puede regresar un artículo dentro de los 15 minutos posteriores a la compra.")
                     for i_t, itm_t in enumerate(t["items"]):
                         ct1, ct2 = st.columns([3.5, 1.5])
                         ct1.write(f"**{itm_t['Producto']}** · {int(itm_t['Cantidad'])} pza(s) · ${itm_t['Total_Venta']:,.2f}")
@@ -854,10 +1004,10 @@ def mostrar(df_catalogo, monto_mayoreo_1, monto_mayoreo_2, monto_especial, sucur
                             t["cambio"] = max(0.0, float(t.get("monto_recibido", t["total"])) - t["total"])
                             st.session_state.ultimo_ticket = t
                             st.session_state.ventas_sesion_recientes[t["numero_ticket"]] = t
-                            st.toast("✅ Ticket actualizado. Recuerda reimprimir el ticket.")
+                            st.toast("✅ Ticket actualizado. Recuerda reimprimir.")
                             st.rerun()
             else:
-                st.info("ℹ️ Han pasado más de 15 minutos desde la compra: cualquier ajuste debe registrarse como **Devolución**.")
+                st.info("ℹ️ Han pasado más de 15 minutos: cualquier ajuste debe registrarse como **Devolución**.")
 
         renderizar_ticket_bluetooth_mtp2(t, usuario_fallback=usuario_actual, key_suffix="ventas")
 
