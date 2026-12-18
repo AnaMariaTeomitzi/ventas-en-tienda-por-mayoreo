@@ -567,17 +567,25 @@ def mostrar(df_catalogo, monto_mayoreo_1, monto_mayoreo_2, monto_especial, sucur
     anio_actual = ahora_actual.year
     horario_real_permitido = 8 <= ahora_actual.hour < 19
 
+    # --- VALIDACIÓN DE PERMISO PARA MODO PRUEBA (SOLO ANA MARÍA) ---
+    usuarios_autorizados_prueba = {"ana maria", "ana maría", "anamaria", "anita"}
+    es_ana_maria = str(usuario_actual).strip().lower() in usuarios_autorizados_prueba
+
     # --- FOLIO SIEMPRE ACTUALIZADO ---
     if "numero_ticket_auto" not in st.session_state:
         st.session_state.numero_ticket_auto = f"TCK-{anio_actual}-{obtener_siguiente_folio(anio_actual)}"
 
-    # --- OPCIONES AVANZADAS (INCLUYE MODO PRUEBA FUERA DE HORARIO) ---
-    with st.expander("⚙️ Opciones avanzadas (Modo prueba / Mayoreo manual / Agotados / Folio)", expanded=False):
-        modo_prueba_horario = st.toggle(
-            "🧪 Modo prueba (permitir ventas fuera de horario)",
-            value=False,
-            help="Actívalo solo si estás probando el sistema fuera del horario de 8:00 AM a 7:00 PM."
-        )
+    # --- OPCIONES AVANZADAS (MODO PRUEBA VISIBLE SOLO PARA ANA MARÍA) ---
+    with st.expander("⚙️ Opciones avanzadas (Mayoreo manual / Agotados / Folio)", expanded=False):
+        if es_ana_maria:
+            modo_prueba_horario = st.toggle(
+                "🧪 Modo prueba (permitir ventas fuera de horario)",
+                value=False,
+                help="Visible y habilitado exclusivamente para Ana María."
+            )
+        else:
+            modo_prueba_horario = False
+
         col_adv1, col_adv2 = st.columns(2)
         with col_adv1:
             permitir_manual = st.toggle("🔓 Forzar Nivel de Mayoreo Manual", value=False)
@@ -594,9 +602,12 @@ def mostrar(df_catalogo, monto_mayoreo_1, monto_mayoreo_2, monto_especial, sucur
 
         numero_ticket = st.text_input("🔢 Folio de Ticket Asignado:", value=st.session_state.numero_ticket_auto)
 
-    horario_permitido = horario_real_permitido or modo_prueba_horario
-    if not horario_real_permitido and not modo_prueba_horario:
-        st.warning(f"⏰ **Horario de ventas cerrado** (8:00 AM a 7:00 PM). Hora actual: **{ahora_actual.strftime('%I:%M %p')}**. Si estás haciendo pruebas, activa **🧪 Modo prueba** en *Opciones avanzadas*.")
+    horario_permitido = horario_real_permitido or (modo_prueba_horario and es_ana_maria)
+    if not horario_real_permitido and not (modo_prueba_horario and es_ana_maria):
+        if es_ana_maria:
+            st.warning(f"⏰ **Horario de ventas cerrado** (8:00 AM a 7:00 PM). Hora actual: **{ahora_actual.strftime('%I:%M %p')}**. Activa **🧪 Modo prueba** en *Opciones avanzadas* si deseas probar.")
+        else:
+            st.warning(f"⏰ **Horario de ventas cerrado.** El registro de ventas solo está disponible de **8:00 AM a 7:00 PM**. (Hora actual: {ahora_actual.strftime('%I:%M %p')})")
 
     # --- PANEL DE VENTAS EN ESPERA ---
     if st.session_state.ventas_en_espera:
