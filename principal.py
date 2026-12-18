@@ -69,12 +69,12 @@ if st.sidebar.button("🚪 Cerrar Sesión", type="secondary"):
 
 st.sidebar.divider()
 
-# --- NUEVAS SUCURSALES ACTUALIZADAS ---
-SUCURSALES_DISPONIBLES = ["Tienda Ixcotla", "Tienda Santa Ana", "Textil Anita Maria", "Textiles Ruiz"]
+# --- SUCURSALES ACTUALIZADAS (TEXTILES ANITA MARÍA POR DEFECTO) ---
+SUCURSALES_DISPONIBLES = ["Textiles Anita María", "Tienda Ixcotla", "Tienda Santa Ana", "Textiles Ruiz"]
 
 if acceso_propietaria:
     st.sidebar.subheader("🏪 Sucursal Activa (Dueña)")
-    sucursal_activa = st.sidebar.selectbox("Selecciona sucursal de trabajo:", SUCURSALES_DISPONIBLES)
+    sucursal_activa = st.sidebar.selectbox("Selecciona sucursal de trabajo:", SUCURSALES_DISPONIBLES, index=0)
     
     opciones_disponibles = [
         "📦 Catálogo y Excel", 
@@ -89,7 +89,7 @@ if acceso_propietaria:
     ]
 else:
     # Si es empleado, opera estrictamente en su sucursal asignada
-    sucursal_activa = sucursal_usuario if sucursal_usuario in SUCURSALES_DISPONIBLES else "Tienda Ixcotla"
+    sucursal_activa = sucursal_usuario if sucursal_usuario in SUCURSALES_DISPONIBLES else "Textiles Anita María"
     st.sidebar.info(f"📍 Operando en: **{sucursal_activa}**")
     
     opciones_disponibles = [
@@ -104,15 +104,19 @@ st.sidebar.divider()
 st.sidebar.header("⚙️ Umbrales de Mayoreo ($)")
 
 if acceso_propietaria:
-    monto_mayoreo_1 = st.sidebar.number_input("Mayoreo 1 desde:", value=1000.0, step=100.0)
-    monto_mayoreo_2 = st.sidebar.number_input("Mayoreo 2 desde:", value=2500.0, step=100.0)
-    monto_especial = st.sidebar.number_input("Precio Especial desde:", value=5000.0, step=100.0)
-    st.sidebar.success("🔓 Umbrales editables")
+    editar_umbrales = st.sidebar.toggle("🔓 Desbloquear umbrales", value=False)
+    monto_mayoreo_1 = st.sidebar.number_input("Mayoreo 1 desde:", value=1000.0, step=100.0, disabled=not editar_umbrales)
+    monto_mayoreo_2 = st.sidebar.number_input("Mayoreo 2 desde:", value=2500.0, step=100.0, disabled=not editar_umbrales)
+    monto_especial = st.sidebar.number_input("Precio Especial desde:", value=5000.0, step=100.0, disabled=not editar_umbrales)
+    if not editar_umbrales:
+        st.sidebar.caption("🔒 Bloqueados para evitar cambios por error.")
+    else:
+        st.sidebar.success("🔓 Umbrales editables")
 else:
     monto_mayoreo_1 = 1000.0
     monto_mayoreo_2 = 2500.0
     monto_especial = 5000.0
-    st.sidebar.info(f"🔒 Umbrales actuales:\n- M1: ${monto_mayoreo_1:,.0f}\n- M2: ${monto_mayoreo_2:,.0f}\n- Esp:${monto_especial:,.0f}")
+    st.sidebar.info(f"🔒 Umbrales actuales:\n- M1: ${monto_mayoreo_1:,.0f}\n- M2: ${monto_mayoreo_2:,.0f}\n- Esp: ${monto_especial:,.0f}")
 
 # Cargar catálogo actual
 df_catalogo = obtener_catalogo()
