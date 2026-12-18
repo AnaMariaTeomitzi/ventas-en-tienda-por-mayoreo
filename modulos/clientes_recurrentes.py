@@ -5,6 +5,7 @@ from .base_datos import (
     guardar_cliente_recurrente,
     eliminar_cliente_recurrente,
     obtener_historial_ventas,
+    conectar_db,
 )
 
 
@@ -19,7 +20,7 @@ def _normalizar_columna_ticket(df):
 
 
 def _obtener_resumen_clientes(recurrentes_actuales):
-    """Une clientes recurrentes + historial de ventas para mostrar visitas y estatus."""
+    """Une clientes recurrentes + clientes agregados en Ventas + tabla clientes + historial de ventas."""
     set_rec = {str(c).strip().lower() for c in (recurrentes_actuales or []) if str(c).strip()}
     stats = {}
 
@@ -42,7 +43,26 @@ def _obtener_resumen_clientes(recurrentes_actuales):
     for c in recurrentes_actuales or []:
         _asegurar(c)
 
-    # 2. Sumar visitas y facturación desde el historial
+    # 1b. Incluir clientes recién agregados en esta sesión desde Ventas
+    for c in st.session_state.get("clientes_nuevos_sesion", []):
+        _asegurar(c)
+
+    # 1c. Incluir clientes guardados en la tabla 'clientes' (si existe en Turso/SQLite)
+    try:
+        tipo, conn = conectar_db()
+        if tipo == "turso":
+            rs = conn.execute("SELECT Nombre FROM clientes;")
+            for row in rs.rows:
+                _asegurar(row[0])
+        else:
+            cur = conn.cursor()
+            cur.execute("SELECT Nombre FROM clientes;")
+            for row in cur.fetchall():
+                _asegurar(row[0])
+    except Exception:
+        pass
+
+    # 2. Sumar visitas y facturación desde el historial de ventas
     try:
         df_hist = obtener_historial_ventas()
         if df_hist is not None and not df_hist.empty and "Cliente" in df_hist.columns:
@@ -91,7 +111,7 @@ def mostrar(acceso_propietaria):
     c_m1, c_m2 = st.columns(2)
     c_m1.metric("⭐ Clientes Preferentes", len(recurrentes_actuales))
     clientes_regulares = df_resumen[~df_resumen["En_Lista"]] if not df_resumen.empty else pd.DataFrame()
-    c_m2.metric("👤 Otros Clientes en Historial", len(clientes_regulares))
+    c_m2.metric("👤 Otros Clientes Registrados", len(clientes_regulares))
 
     st.divider()
 
@@ -107,10 +127,10 @@ def mostrar(acceso_propietaria):
             else:
                 st.warning("El nombre está vacío o ya se encuentra registrado.")
 
-        # Promover rápido a un cliente que ya compró antes
+        # Promover rápido a un cliente que ya compró antes o se dio de alta en Ventas
         if not clientes_regulares.empty:
             st.markdown("---")
-            st.markdown("#### 🚀 Promover desde Historial de Ventas")
+            st.markdown("#### 🚀 Promover Cliente Existente")
             opciones_prom = clientes_regulares["Cliente"].tolist()
             cte_promover = st.selectbox("Selecciona un cliente existente:", opciones_prom, key="sel_promover_cte")
             if st.button("⭐ Hacer Preferente (Mayoreo 1)", use_container_width=True):
