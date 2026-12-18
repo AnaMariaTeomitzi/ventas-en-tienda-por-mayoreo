@@ -576,8 +576,8 @@ def mostrar(df_catalogo, monto_mayoreo_1, monto_mayoreo_2, monto_especial, sucur
     st.session_state.numero_ticket_auto = folio_calculado
     numero_ticket = folio_calculado
 
-    # --- OPCIONES AVANZADAS (MODO PRUEBA SOLO ANA MARÍA + UMBRALES BLOQUEADOS) ---
-    with st.expander("⚙️ Opciones avanzadas (Mayoreo manual / Agotados / Umbrales)", expanded=False):
+    # --- OPCIONES AVANZADAS (MODO PRUEBA SOLO ANA MARÍA / MAYOREO MANUAL / AGOTADOS) ---
+    with st.expander("⚙️ Opciones avanzadas (Mayoreo manual / Agotados)", expanded=False):
         if es_ana_maria:
             modo_prueba_horario = st.toggle(
                 "🧪 Modo prueba (permitir ventas fuera de horario)",
@@ -600,41 +600,6 @@ def mostrar(df_catalogo, monto_mayoreo_1, monto_mayoreo_2, monto_especial, sucur
         with col_adv2:
             if st.button(f"🚫 Gestionar Agotados ({len(st.session_state.skus_agotados)})", use_container_width=True):
                 _modal_gestionar_agotados(df_catalogo)
-
-        st.markdown("---")
-        desbloquear_umbrales = st.toggle(
-            "🔒 Umbrales de mayoreo bloqueados (activar para editar)",
-            value=False,
-            help="Evita modificar por error los montos de mayoreo."
-        )
-        cu1, cu2, cu3 = st.columns(3)
-        with cu1:
-            monto_mayoreo_1 = st.number_input(
-                "Mayoreo 1 ($)",
-                min_value=0.0,
-                value=float(monto_mayoreo_1),
-                step=50.0,
-                disabled=not desbloquear_umbrales,
-                key="umbral_m1_input",
-            )
-        with cu2:
-            monto_mayoreo_2 = st.number_input(
-                "Mayoreo 2 ($)",
-                min_value=0.0,
-                value=float(monto_mayoreo_2),
-                step=50.0,
-                disabled=not desbloquear_umbrales,
-                key="umbral_m2_input",
-            )
-        with cu3:
-            monto_especial = st.number_input(
-                "Especial ($)",
-                min_value=0.0,
-                value=float(monto_especial),
-                step=100.0,
-                disabled=not desbloquear_umbrales,
-                key="umbral_esp_input",
-            )
 
         st.caption(f"🔢 Próximo folio automático (no editable): **{numero_ticket}**")
 
