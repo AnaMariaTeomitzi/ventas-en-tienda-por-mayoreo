@@ -57,6 +57,28 @@ def _asegurar_tabla_carrito_temporal(tipo, conn):
         conn.cursor().execute(sql)
         conn.commit()
 
+def _asegurar_tabla_entregas_dinero(tipo, conn):
+    """Crea la tabla entregas_dinero si no existe."""
+    sql = """
+        CREATE TABLE IF NOT EXISTS entregas_dinero (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            Fecha_Inicio TEXT,
+            Fecha_Fin TEXT,
+            Sucursal TEXT,
+            Total_Periodo REAL,
+            Monto_Entregado REAL,
+            Estado TEXT,
+            Notas TEXT,
+            Registrado_Por TEXT,
+            Fecha_Registro TEXT
+        );
+    """
+    if tipo == "turso":
+        conn.execute(sql)
+    else:
+        conn.cursor().execute(sql)
+        conn.commit()
+
 def inicializar_tablas():
     """Crea las tablas necesarias y asegura las columnas nuevas sin borrar datos."""
     tipo, conn = conectar_db()
@@ -151,6 +173,7 @@ def inicializar_tablas():
             conn.commit()
         _asegurar_columnas_ventas(tipo, conn)
         _asegurar_tabla_carrito_temporal(tipo, conn)
+        _asegurar_tabla_entregas_dinero(tipo, conn)
     except Exception as e:
         st.error(f"Error al inicializar tablas: {e}")
 
@@ -480,3 +503,48 @@ def limpiar_carrito_temporal(usuario):
             conn.commit()
     except Exception:
         pass
+
+def registrar_entrega_dinero(fecha_inicio, fecha_fin, sucursal, total_periodo, monto_entregado, estado, notas, registrado_por):
+    tipo, conn = conectar_db()
+    try:
+        _asegurar_tabla_entregas_dinero(tipo, conn)
+        ahora_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        sql = """
+            INSERT INTO entregas_dinero
+            (Fecha_Inicio, Fecha_Fin, Sucursal, Total_Periodo, Monto_Entregado, Estado, Notas, Registrado_Por, Fecha_Registro)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
+        """
+        params = (
+            str(fecha_inicio),
+            str(fecha_fin),
+            str(sucursal),
+            float(total_periodo),
+            float(monto_entregado),
+            str(estado),
+            str(notas).strip(),
+            str(registrado_por).strip(),
+            ahora_str,
+        )
+        if tipo == "turso":
+            conn.execute(sql, params)
+        else:
+            conn.cursor().execute(sql, params)
+            conn.commit()
+        return True
+    except Exception as e:
+        st.error(f"Error al registrar entrega de dinero: {e}")
+        return False
+
+def obtener_entregas_dinero():
+    tipo, conn = conectar_db()
+    try:
+        _asegurar_tabla_entregas_dinero(tipo, conn)
+        if tipo == "turso":
+            rs = conn.execute("SELECT * FROM entregas_dinero ORDER BY id DESC;")
+            if not rs.rows:
+                return pd.DataFrame()
+            return pd.DataFrame(rs.rows, columns=rs.columns)
+        else:
+            return pd.read_sql("SELECT * FROM entregas_dinero ORDER BY id DESC;", conn)
+    except Exception:
+        return pd.DataFrame()
