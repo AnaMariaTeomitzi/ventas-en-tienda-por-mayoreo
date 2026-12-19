@@ -1,6 +1,7 @@
 import pandas as pd
 from datetime import datetime
 import os
+import json
 import sqlite3
 import streamlit as st
 
@@ -39,6 +40,22 @@ def _asegurar_columnas_ventas(tipo, conn):
         except Exception:
             # Si ya existe la columna, SQLite/Turso lanza error y simplemente lo ignoramos
             pass
+
+def _asegurar_tabla_carrito_temporal(tipo, conn):
+    """Crea la tabla carrito_temporal si no existe."""
+    sql = """
+        CREATE TABLE IF NOT EXISTS carrito_temporal (
+            Usuario TEXT PRIMARY KEY,
+            Cliente TEXT,
+            Carrito_JSON TEXT,
+            Actualizado TEXT
+        );
+    """
+    if tipo == "turso":
+        conn.execute(sql)
+    else:
+        conn.cursor().execute(sql)
+        conn.commit()
 
 def inicializar_tablas():
     """Crea las tablas necesarias y asegura las columnas nuevas sin borrar datos."""
@@ -133,6 +150,7 @@ def inicializar_tablas():
             """)
             conn.commit()
         _asegurar_columnas_ventas(tipo, conn)
+        _asegurar_tabla_carrito_temporal(tipo, conn)
     except Exception as e:
         st.error(f"Error al inicializar tablas: {e}")
 
@@ -395,3 +413,70 @@ def obtener_historial_ventas():
             return pd.read_sql("SELECT * FROM registro_ventas", conn)
     except Exception:
         return pd.DataFrame()
+
+def guardar_carrito_temporal(usuario, cliente, carrito_lista):
+    """Guarda el carrito en curso en BD para que no se pierda al recargar."""
+    if not usuario:
+        return
+    tipo, conn = conectar_db()
+    try:
+        _asegurar_tabla_carrito_temporal(tipo, conn)
+        carrito_json = json.dumps(carrito_lista or [], ensure_ascii=False)
+        ahora_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        if tipo == "turso":
+            conn.execute(
+                "INSERT OR REPLACE INTO carrito_temporal (Usuario, Cliente, Carrito_JSON, Actualizado) VALUES (?, ?, ?, ?);",
+                (str(usuario).strip(), str(cliente or "Público General").strip(), carrito_json, ahora_str)
+            )
+        else:
+            cur = conn.cursor()
+            cur.execute(
+                "INSERT OR REPLACE INTO carrito_temporal (Usuario, Cliente, Carrito_JSON, Actualizado) VALUES (?, ?, ?, ?);",
+                (str(usuario).strip(), str(cliente or "Público General").strip(), carrito_json, ahora_str)
+            )
+            conn.commit()
+    except Exception:
+        pass
+
+def cargar_carrito_temporal(usuario):
+    """Recupera el último carrito guardado del usuario."""
+    if not usuario:
+        return None, []
+    tipo, conn = conectar_db()
+    try:
+        _asegurar_tabla_carrito_temporal(tipo, conn)
+        if tipo == "turso":
+            rs = conn.execute(
+                "SELECT Cliente, Carrito_JSON FROM carrito_temporal WHERE Usuario = ?;",
+                (str(usuario).strip(),)
+            )
+            if rs.rows:
+                return str(rs.rows[0][0] or "Público General"), json.loads(rs.rows[0][1] or "[]")
+        else:
+            cur = conn.cursor()
+            cur.execute(
+                "SELECT Cliente, Carrito_JSON FROM carrito_temporal WHERE Usuario = ?;",
+                (str(usuario).strip(),)
+            )
+            row = cur.fetchone()
+            if row:
+                return str(row[0] or "Público General"), json.loads(row[1] or "[]")
+    except Exception:
+        pass
+    return None, []
+
+def limpiar_carrito_temporal(usuario):
+    """Borra el respaldo cuando la venta se confirma o se vacía el carrito."""
+    if not usuario:
+        return
+    tipo, conn = conectar_db()
+    try:
+        _asegurar_tabla_carrito_temporal(tipo, conn)
+        if tipo == "turso":
+            conn.execute("DELETE FROM carrito_temporal WHERE Usuario = ?;", (str(usuario).strip(),))
+        else:
+            cur = conn.cursor()
+            cur.execute("DELETE FROM carrito_temporal WHERE Usuario = ?;", (str(usuario).strip(),))
+            conn.commit()
+    except Exception:
+        pass
