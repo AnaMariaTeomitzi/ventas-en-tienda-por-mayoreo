@@ -8,6 +8,9 @@ from .base_datos import (
     guardar_venta_db,
     obtener_historial_ventas,
     conectar_db,
+    guardar_carrito_temporal,
+    cargar_carrito_temporal,
+    limpiar_carrito_temporal,
 )
 
 
@@ -122,7 +125,6 @@ def _guardar_cliente_en_bd_si_existe(nombre_cliente):
             )
             conn.commit()
     except Exception:
-        # Si la tabla no tiene esa columna o nombre, ya quedó respaldado en clientes_nuevos_sesion
         pass
 
 
@@ -562,6 +564,18 @@ def mostrar(df_catalogo, monto_mayoreo_1, monto_mayoreo_2, monto_especial, sucur
         st.session_state.cliente_activo_nombre = "Público General"
 
     usuario_actual = st.session_state.get("username", st.session_state.get("usuario", "Mostrador"))
+
+    # --- RESTAURAR CARRITO TEMPORAL DESDE BD (SI EL CELULAR RECARGÓ) ---
+    if "carrito_restaurado_bd" not in st.session_state:
+        st.session_state.carrito_restaurado_bd = True
+        if not st.session_state.carrito:
+            cli_rec, car_rec = cargar_carrito_temporal(usuario_actual)
+            if car_rec:
+                st.session_state.carrito = car_rec
+                if cli_rec:
+                    st.session_state.cliente_activo_nombre = cli_rec
+                st.toast("🛒 Se recuperó tu carrito en curso.")
+
     zona_mx = zoneinfo.ZoneInfo("America/Mexico_City")
     ahora_actual = datetime.now(zona_mx)
     anio_actual = ahora_actual.year
@@ -630,6 +644,7 @@ def mostrar(df_catalogo, monto_mayoreo_1, monto_mayoreo_2, monto_especial, sucur
                     st.session_state.carrito = list(v_esp["carrito"])
                     st.session_state.cliente_activo_nombre = v_esp["cliente"]
                     st.session_state.ventas_en_espera.pop(idx_esp)
+                    guardar_carrito_temporal(usuario_actual, st.session_state.cliente_activo_nombre, st.session_state.carrito)
                     st.rerun()
             with c_e3:
                 if st.button("🗑️", key=f"borrar_esp_{idx_esp}", use_container_width=True):
@@ -637,7 +652,7 @@ def mostrar(df_catalogo, monto_mayoreo_1, monto_mayoreo_2, monto_especial, sucur
                     st.rerun()
         st.markdown("---")
 
-    # --- PASO 1: BUSCADOR RÁPIDO DE CLIENTES (SIN DESPLEGABLE GIGANTE) ---
+    # --- PASO 1: BUSCADOR RÁPIDO DE CLIENTES ---
     df_clientes_stats = _cargar_clientes_y_estadisticas()
 
     st.markdown("### 1️⃣ Cliente")
@@ -652,6 +667,7 @@ def mostrar(df_catalogo, monto_mayoreo_1, monto_mayoreo_2, monto_especial, sucur
         st.write("")
         if st.button("👤 Público Gral.", use_container_width=True):
             st.session_state.cliente_activo_nombre = "Público General"
+            guardar_carrito_temporal(usuario_actual, "Público General", st.session_state.carrito)
             st.rerun()
 
     if texto_buscar_cli.strip():
@@ -668,6 +684,7 @@ def mostrar(df_catalogo, monto_mayoreo_1, monto_mayoreo_2, monto_especial, sucur
                 vis_s = int(row_s["Visitas"])
                 if cols_sug[i_s].button(f"{nom_s} ({vis_s} vis.)", key=f"sug_cli_{i_s}_{nom_s}", use_container_width=True):
                     st.session_state.cliente_activo_nombre = nom_s
+                    guardar_carrito_temporal(usuario_actual, nom_s, st.session_state.carrito)
                     st.rerun()
 
         existe_exacto = (
@@ -678,6 +695,7 @@ def mostrar(df_catalogo, monto_mayoreo_1, monto_mayoreo_2, monto_especial, sucur
             if st.button(f"➕ Agregar '{q_cli}' a la lista de clientes", type="primary", use_container_width=True):
                 _guardar_cliente_en_bd_si_existe(q_cli)
                 st.session_state.cliente_activo_nombre = q_cli
+                guardar_carrito_temporal(usuario_actual, q_cli, st.session_state.carrito)
                 st.toast(f"✅ Cliente '{q_cli}' agregado a tu lista.")
                 st.rerun()
 
@@ -778,6 +796,7 @@ def mostrar(df_catalogo, monto_mayoreo_1, monto_mayoreo_2, monto_especial, sucur
                     "Costo_Unitario": float(info_producto.get("Costo", 0.0)),
                     "Cantidad": cantidad
                 })
+            guardar_carrito_temporal(usuario_actual, cliente, st.session_state.carrito)
             st.toast(f"✅ Agregado: {info_producto['Producto']}")
             st.rerun()
 
@@ -829,9 +848,11 @@ def mostrar(df_catalogo, monto_mayoreo_1, monto_mayoreo_2, monto_especial, sucur
                     st.session_state.carrito[idx]["Cantidad"] -= 1
                 else:
                     indices_a_eliminar.append(idx)
+                guardar_carrito_temporal(usuario_actual, cliente, st.session_state.carrito)
                 st.rerun()
             if c_mas.button("➕ 1", key=f"mas_{idx}", use_container_width=True):
                 st.session_state.carrito[idx]["Cantidad"] += 1
+                guardar_carrito_temporal(usuario_actual, cliente, st.session_state.carrito)
                 st.rerun()
             if c_del.button("🗑️ Quitar", key=f"del_{idx}", use_container_width=True):
                 indices_a_eliminar.append(idx)
@@ -839,6 +860,7 @@ def mostrar(df_catalogo, monto_mayoreo_1, monto_mayoreo_2, monto_especial, sucur
         if indices_a_eliminar:
             for i in sorted(set(indices_a_eliminar), reverse=True):
                 st.session_state.carrito.pop(i)
+            guardar_carrito_temporal(usuario_actual, cliente, st.session_state.carrito)
             st.rerun()
 
         st.markdown(
@@ -891,6 +913,7 @@ def mostrar(df_catalogo, monto_mayoreo_1, monto_mayoreo_2, monto_especial, sucur
             if st.button("🗑️ Vaciar", use_container_width=True):
                 st.session_state.carrito = []
                 st.session_state.pop("input_monto_recibido_ef", None)
+                limpiar_carrito_temporal(usuario_actual)
                 st.rerun()
 
         with col_acc2:
@@ -904,6 +927,7 @@ def mostrar(df_catalogo, monto_mayoreo_1, monto_mayoreo_2, monto_especial, sucur
                 })
                 st.session_state.carrito = []
                 st.session_state.pop("input_monto_recibido_ef", None)
+                limpiar_carrito_temporal(usuario_actual)
                 st.toast(f"⏸️ Venta de '{cliente.strip()}' guardada en espera.")
                 st.rerun()
 
@@ -952,7 +976,6 @@ def mostrar(df_catalogo, monto_mayoreo_1, monto_mayoreo_2, monto_especial, sucur
                 exito = guardar_venta_db(df_final_venta) if tipo_operacion == "🛒 Venta Confirmada" else True
 
                 if exito:
-                    # Asegurar que el cliente quede en la lista general
                     _guardar_cliente_en_bd_si_existe(cliente.strip())
 
                     ticket_obj = {
@@ -976,6 +999,7 @@ def mostrar(df_catalogo, monto_mayoreo_1, monto_mayoreo_2, monto_especial, sucur
                     st.session_state.numero_ticket_auto = f"TCK-{anio_actual}-{obtener_siguiente_folio(anio_actual)}"
                     st.session_state.carrito = []
                     st.session_state.pop("input_monto_recibido_ef", None)
+                    limpiar_carrito_temporal(usuario_actual)
                     st.rerun()
                 else:
                     st.error("Hubo un error al guardar la venta en la base de datos.")
