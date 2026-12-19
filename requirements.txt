@@ -3,3 +3,4 @@ pandas
 openpyxl
 libsql-client
 extra-streamlit-components
+plotly
