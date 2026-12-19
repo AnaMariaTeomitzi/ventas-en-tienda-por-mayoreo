@@ -1,5 +1,6 @@
 import streamlit as st
 import pandas as pd
+import plotly.express as px
 from datetime import datetime
 import os
 from .base_datos import (
@@ -20,8 +21,9 @@ def mostrar(df_catalogo, acceso_propietaria):
         usuarios_autorizados_entrega = {"ana maria", "ana maría", "anamaria", "anita"}
         es_ana_maria = str(usuario_actual).strip().lower() in usuarios_autorizados_entrega
 
-        tab_ventas, tab_deudas_prov, tab_inventario = st.tabs([
+        tab_ventas, tab_rendimiento, tab_deudas_prov, tab_inventario = st.tabs([
             "📈 Reporte de Ventas y Ganancias",
+            "🏆 Rendimiento de Productos",
             "📑 Cuentas por Pagar (Proveedores)",
             "📦 Estado del Inventario"
         ])
@@ -192,6 +194,174 @@ def mostrar(df_catalogo, acceso_propietaria):
                     st.info("Aún no hay registros de ventas en la base de datos.")
             except Exception as e:
                 st.error(f"Error al leer o filtrar el registro de ventas: {e}")
+
+        with tab_rendimiento:
+            st.markdown("### 🏆 Rendimiento de Productos (Qué resurtir y qué quitar)")
+            try:
+                df_v_rend = obtener_historial_ventas()
+                if df_catalogo is None or df_catalogo.empty:
+                    st.warning("El catálogo de productos está vacío.")
+                else:
+                    # --- SELECTOR DE MES / RANGO ---
+                    col_r1, col_r2, col_r3 = st.columns([1.2, 1.2, 1.2])
+                    hoy = datetime.now().date()
+                    primer_dia_mes = hoy.replace(day=1)
+
+                    with col_r1:
+                        r_inicio = st.date_input("Desde:", value=primer_dia_mes, format="YYYY-MM-DD", key="rend_f_inicio")
+                    with col_r2:
+                        r_fin = st.date_input("Hasta:", value=hoy, format="YYYY-MM-DD", key="rend_f_fin")
+                    with col_r3:
+                        umbral_baja = st.number_input("Baja rotación (≤ piezas):", min_value=1, max_value=20, value=2, step=1, key="rend_umbral")
+
+                    # Filtrar ventas por el rango seleccionado
+                    if df_v_rend is not None and not df_v_rend.empty and "Fecha" in df_v_rend.columns:
+                        df_v_rend["Fecha_dt"] = pd.to_datetime(df_v_rend["Fecha"], errors="coerce")
+                        mask_r = (df_v_rend["Fecha_dt"].dt.date >= r_inicio) & (df_v_rend["Fecha_dt"].dt.date <= r_fin)
+                        df_v_periodo = df_v_rend.loc[mask_r].copy()
+                    else:
+                        df_v_periodo = pd.DataFrame()
+
+                    # Agrupar ventas por SKU
+                    if not df_v_periodo.empty and "SKU" in df_v_periodo.columns:
+                        df_v_periodo["SKU_limpio"] = df_v_periodo["SKU"].astype(str).str.strip()
+                        df_v_periodo["Cantidad_num"] = pd.to_numeric(df_v_periodo.get("Cantidad", 0), errors="coerce").fillna(0.0)
+                        df_v_periodo["Venta_num"] = pd.to_numeric(df_v_periodo.get("Total_Venta", 0), errors="coerce").fillna(0.0)
+                        df_v_periodo["Ganancia_num"] = pd.to_numeric(df_v_periodo.get("Ganancia", 0), errors="coerce").fillna(0.0)
+
+                        df_agrupado = df_v_periodo.groupby("SKU_limpio", as_index=False).agg(
+                            Piezas_Vendidas=("Cantidad_num", "sum"),
+                            Ingresos=("Venta_num", "sum"),
+                            Ganancia=("Ganancia_num", "sum"),
+                        )
+                    else:
+                        df_agrupado = pd.DataFrame(columns=["SKU_limpio", "Piezas_Vendidas", "Ingresos", "Ganancia"])
+
+                    # Cruzar contra TODO el catálogo para detectar los que vendieron 0
+                    df_base = df_catalogo[["SKU", "Producto", "Stock"]].copy() if "Stock" in df_catalogo.columns else df_catalogo[["SKU", "Producto"]].copy()
+                    df_base["SKU_limpio"] = df_base["SKU"].astype(str).str.strip()
+
+                    df_cruce = df_base.merge(df_agrupado, on="SKU_limpio", how="left")
+                    df_cruce["Piezas_Vendidas"] = df_cruce["Piezas_Vendidas"].fillna(0.0)
+                    df_cruce["Ingresos"] = df_cruce["Ingresos"].fillna(0.0)
+                    df_cruce["Ganancia"] = df_cruce["Ganancia"].fillna(0.0)
+
+                    # Clasificación automática
+                    def _clasificar(pzas):
+                        if pzas <= 0:
+                            return "❄️ Sin ventas (Evaluar quitar)"
+                        elif pzas <= umbral_baja:
+                            return "🟡 Baja rotación (Promocionar)"
+                        elif pzas >= 10:
+                            return "🔥 Estrella (Resurtir)"
+                        else:
+                            return "✅ Movimiento normal"
+
+                    df_cruce["Estado_Estanteria"] = df_cruce["Piezas_Vendidas"].apply(_clasificar)
+                    df_cruce = df_cruce.drop(columns=["SKU_limpio"], errors="ignore")
+
+                    # Métricas resumen
+                    sin_ventas = int((df_cruce["Piezas_Vendidas"] <= 0).sum())
+                    baja_rot = int(((df_cruce["Piezas_Vendidas"] > 0) & (df_cruce["Piezas_Vendidas"] <= umbral_baja)).sum())
+                    con_mov = int((df_cruce["Piezas_Vendidas"] > umbral_baja).sum())
+
+                    km1, km2, km3 = st.columns(3)
+                    km1.metric("🔥 Con buen movimiento", f"{con_mov} prod.")
+                    km2.metric("🟡 Baja rotación", f"{baja_rot} prod.")
+                    km3.metric("❄️ Sin ventas en el periodo", f"{sin_ventas} prod.")
+
+                    # --- GRÁFICOS DINÁMICOS CON PLOTLY ---
+                    st.markdown("---")
+                    st.markdown("#### 📊 Gráficos Dinámicos de Rendimiento")
+                    col_g1, col_g2 = st.columns([1.4, 1])
+
+                    with col_g1:
+                        metrica_graf = st.radio(
+                            "Ver Top 10 por:",
+                            ["Piezas_Vendidas", "Ingresos", "Ganancia"],
+                            horizontal=True,
+                            key="radio_metrica_rend"
+                        )
+                        df_top10 = df_cruce[df_cruce["Piezas_Vendidas"] > 0].sort_values(
+                            by=metrica_graf, ascending=False
+                        ).head(10).sort_values(by=metrica_graf, ascending=True)
+
+                        if not df_top10.empty:
+                            fig_bar = px.bar(
+                                df_top10,
+                                x=metrica_graf,
+                                y="Producto",
+                                orientation="h",
+                                color="Estado_Estanteria",
+                                text_auto=".2s" if metrica_graf != "Piezas_Vendidas" else True,
+                                hover_data=["SKU", "Piezas_Vendidas", "Ingresos", "Ganancia"],
+                                title=f"Top 10 Productos ({metrica_graf.replace('_', ' ')})",
+                            )
+                            fig_bar.update_layout(
+                                height=420,
+                                margin=dict(l=10, r=10, t=40, b=10),
+                                legend_title_text="Estado",
+                                yaxis_title="",
+                            )
+                            st.plotly_chart(fig_bar, use_container_width=True)
+                        else:
+                            st.info("Sin ventas en este periodo para graficar.")
+
+                    with col_g2:
+                        conteo_estados = df_cruce["Estado_Estanteria"].value_counts().reset_index()
+                        conteo_estados.columns = ["Estado", "Cantidad"]
+
+                        fig_pie = px.pie(
+                            conteo_estados,
+                            values="Cantidad",
+                            names="Estado",
+                            hole=0.45,
+                            color="Estado",
+                            color_discrete_map={
+                                "🔥 Estrella (Resurtir)": "#2e7d32",
+                                "✅ Movimiento normal": "#1976d2",
+                                "🟡 Baja rotación (Promocionar)": "#f9a825",
+                                "❄️ Sin ventas (Evaluar quitar)": "#90a4ae",
+                            },
+                            title="Salud del Catálogo",
+                        )
+                        fig_pie.update_traces(textposition="inside", textinfo="percent+value")
+                        fig_pie.update_layout(
+                            height=420,
+                            margin=dict(l=10, r=10, t=40, b=10),
+                            showlegend=True,
+                        )
+                        st.plotly_chart(fig_pie, use_container_width=True)
+
+                    st.markdown("---")
+                    st.markdown("#### 🥇 Top: Lo más vendido del periodo")
+                    df_top = df_cruce[df_cruce["Piezas_Vendidas"] > 0].sort_values(
+                        by=["Piezas_Vendidas", "Ingresos"], ascending=[False, False]
+                    )
+                    if not df_top.empty:
+                        st.dataframe(df_top, use_container_width=True, hide_index=True)
+                    else:
+                        st.info("No hay ventas registradas en este rango de fechas.")
+
+                    st.markdown("#### 🧹 Candidatos para quitar de la estantería (0 o baja rotación)")
+                    df_quitar = df_cruce[df_cruce["Piezas_Vendidas"] <= umbral_baja].sort_values(
+                        by=["Piezas_Vendidas", "Producto"], ascending=[True, True]
+                    )
+                    if not df_quitar.empty:
+                        st.dataframe(df_quitar, use_container_width=True, hide_index=True)
+                    else:
+                        st.success("🎉 ¡Todos los productos registrados tuvieron buena rotación en este periodo!")
+
+                    csv_rend = df_cruce.sort_values(by="Piezas_Vendidas", ascending=False).to_csv(index=False).encode("utf-8")
+                    st.download_button(
+                        label="📥 Descargar Reporte de Rendimiento (CSV)",
+                        data=csv_rend,
+                        file_name=f"rendimiento_productos_{r_inicio}_al_{r_fin}.csv",
+                        mime="text/csv",
+                        use_container_width=True,
+                    )
+            except Exception as e:
+                st.error(f"Error al generar reporte de rendimiento: {e}")
 
         with tab_deudas_prov:
             st.markdown("### 📑 Control de Cuentas por Pagar a Proveedores")
