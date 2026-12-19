@@ -22,8 +22,26 @@ def conectar_db():
     conn = sqlite3.connect("textiles_local.db", check_same_thread=False)
     return ("sqlite", conn)
 
+def _asegurar_columnas_ventas(tipo, conn):
+    """Agrega Numero_Ticket y Atendido_Por a registro_ventas si la tabla ya existía sin ellas."""
+    columnas_nuevas = [
+        ("Numero_Ticket", "TEXT"),
+        ("Atendido_Por", "TEXT"),
+    ]
+    for col_name, col_type in columnas_nuevas:
+        try:
+            if tipo == "turso":
+                conn.execute(f"ALTER TABLE registro_ventas ADD COLUMN {col_name} {col_type};")
+            else:
+                cur = conn.cursor()
+                cur.execute(f"ALTER TABLE registro_ventas ADD COLUMN {col_name} {col_type};")
+                conn.commit()
+        except Exception:
+            # Si ya existe la columna, SQLite/Turso lanza error y simplemente lo ignoramos
+            pass
+
 def inicializar_tablas():
-    """Crea las tablas necesarias de manera perezosa sin bloquear el arranque."""
+    """Crea las tablas necesarias y asegura las columnas nuevas sin borrar datos."""
     tipo, conn = conectar_db()
     try:
         if tipo == "turso":
@@ -45,6 +63,7 @@ def inicializar_tablas():
                     Fecha TEXT,
                     Sucursal TEXT,
                     Cliente TEXT,
+                    Numero_Ticket TEXT,
                     SKU TEXT,
                     Producto TEXT,
                     Nivel_Precio TEXT,
@@ -59,7 +78,8 @@ def inicializar_tablas():
                     Metodo_Pago TEXT,
                     Monto_Recibido REAL,
                     Cambio REAL,
-                    Referencia TEXT
+                    Referencia TEXT,
+                    Atendido_Por TEXT
                 );
             """)
             conn.execute("""
@@ -87,6 +107,7 @@ def inicializar_tablas():
                     Fecha TEXT,
                     Sucursal TEXT,
                     Cliente TEXT,
+                    Numero_Ticket TEXT,
                     SKU TEXT,
                     Producto TEXT,
                     Nivel_Precio TEXT,
@@ -101,7 +122,8 @@ def inicializar_tablas():
                     Metodo_Pago TEXT,
                     Monto_Recibido REAL,
                     Cambio REAL,
-                    Referencia TEXT
+                    Referencia TEXT,
+                    Atendido_Por TEXT
                 );
             """)
             cursor.execute("""
@@ -110,6 +132,7 @@ def inicializar_tablas():
                 );
             """)
             conn.commit()
+        _asegurar_columnas_ventas(tipo, conn)
     except Exception as e:
         st.error(f"Error al inicializar tablas: {e}")
 
@@ -322,16 +345,18 @@ def eliminar_cliente_recurrente(cliente_eliminar):
 def guardar_venta_db(df_ventas):
     tipo, conn = conectar_db()
     try:
+        _asegurar_columnas_ventas(tipo, conn)
         if tipo == "turso":
             for _, row in df_ventas.iterrows():
                 conn.execute(
                     """INSERT INTO registro_ventas 
-                    (Fecha, Sucursal, Cliente, SKU, Producto, Nivel_Precio, Precio_Unitario, Costo_Unitario, Cantidad, Total_Venta, Costo_Total, Ganancia, Fecha_Hora, Tipo_Operacion, Metodo_Pago, Monto_Recibido, Cambio, Referencia) 
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);""",
+                    (Fecha, Sucursal, Cliente, Numero_Ticket, SKU, Producto, Nivel_Precio, Precio_Unitario, Costo_Unitario, Cantidad, Total_Venta, Costo_Total, Ganancia, Fecha_Hora, Tipo_Operacion, Metodo_Pago, Monto_Recibido, Cambio, Referencia, Atendido_Por) 
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);""",
                     (
                         str(row.get("Fecha", "")),
                         str(row.get("Sucursal", "")),
                         str(row.get("Cliente", "")),
+                        str(row.get("Numero_Ticket", "")),
                         str(row.get("SKU", "")),
                         str(row.get("Producto", "")),
                         str(row.get("Nivel_Precio", "")),
@@ -346,7 +371,8 @@ def guardar_venta_db(df_ventas):
                         str(row.get("Metodo_Pago", "")),
                         float(row.get("Monto_Recibido", 0.0)),
                         float(row.get("Cambio", 0.0)),
-                        str(row.get("Referencia", ""))
+                        str(row.get("Referencia", "")),
+                        str(row.get("Atendido_Por", "Mostrador"))
                     )
                 )
         else:
@@ -359,7 +385,7 @@ def guardar_venta_db(df_ventas):
 def obtener_historial_ventas():
     tipo, conn = conectar_db()
     try:
-        if tipo == "turso`" if False else tipo == "turso":
+        if tipo == "turso":
             rs = conn.execute("SELECT * FROM registro_ventas;")
             rows = rs.rows
             if not rows:
