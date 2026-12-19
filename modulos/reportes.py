@@ -2,7 +2,12 @@ import streamlit as st
 import pandas as pd
 from datetime import datetime
 import os
-from .base_datos import COMPRAS_FILE, obtener_historial_ventas
+from .base_datos import (
+    COMPRAS_FILE,
+    obtener_historial_ventas,
+    registrar_entrega_dinero,
+    obtener_entregas_dinero,
+)
 
 
 def mostrar(df_catalogo, acceso_propietaria):
@@ -10,6 +15,10 @@ def mostrar(df_catalogo, acceso_propietaria):
         st.error("⛔ Acceso denegado. Esta sección requiere la contraseña de Propietaria.")
     else:
         st.title("📊 Reportes de Ventas, Ganancias y Control de Deudas")
+
+        usuario_actual = st.session_state.get("usuario", st.session_state.get("username", ""))
+        usuarios_autorizados_entrega = {"ana maria", "ana maría", "anamaria", "anita"}
+        es_ana_maria = str(usuario_actual).strip().lower() in usuarios_autorizados_entrega
 
         tab_ventas, tab_deudas_prov, tab_inventario = st.tabs([
             "📈 Reporte de Ventas y Ganancias",
@@ -61,6 +70,7 @@ def mostrar(df_catalogo, acceso_propietaria):
                         if vendedor_sel != "Todos":
                             mask = mask & (df_v["Atendido_Por"].astype(str).str.strip() == vendedor_sel)
 
+                    suc_sel = "Todas"
                     with col_f4:
                         if "Sucursal" in df_v.columns:
                             lista_suc = ["Todas"] + sorted(df_v["Sucursal"].dropna().astype(str).str.strip().unique().tolist())
@@ -91,6 +101,79 @@ def mostrar(df_catalogo, acceso_propietaria):
                         col_m1.metric("💵 Ingresos Totales", f"${total_ingresos:,.2f} MXN")
                         col_m2.metric("📉 Costo Total de Ventas", f"${total_costos_v:,.2f} MXN")
                         col_m3.metric("⭐ Ganancia Neta", f"${total_ganancias:,.2f} MXN")
+
+                        # --- CONTROL DE ENTREGA DE DINERO / PAGO DE PRODUCTOS (SOLO ANA MARÍA) ---
+                        if es_ana_maria:
+                            st.markdown("---")
+                            st.markdown("### 💰 Control de Entrega de Dinero (Pago de Productos)")
+                            st.caption(f"Periodo consultado: **{fecha_inicio}** al **{fecha_fin}** · Sucursal: **{suc_sel}**")
+
+                            df_entregas = obtener_entregas_dinero()
+                            ya_entregado = False
+                            if not df_entregas.empty:
+                                mask_ent = (
+                                    (df_entregas["Fecha_Inicio"].astype(str) == str(fecha_inicio))
+                                    & (df_entregas["Fecha_Fin"].astype(str) == str(fecha_fin))
+                                    & (df_entregas["Sucursal"].astype(str) == str(suc_sel))
+                                )
+                                reg_exacto = df_entregas.loc[mask_ent]
+                                if not reg_exacto.empty:
+                                    ultimo_est = str(reg_exacto.iloc[0]["Estado"])
+                                    ultimo_monto = float(reg_exacto.iloc[0]["Monto_Entregado"] or 0.0)
+                                    ultima_fecha = str(reg_exacto.iloc[0]["Fecha_Registro"])
+                                    if "Entregado" in ultimo_est:
+                                        ya_entregado = True
+                                        st.success(f"✅ **Dinero entregado** para este periodo: **${ultimo_monto:,.2f} MXN** · Registrado el {ultima_fecha}")
+                                    else:
+                                        st.warning(f"⏳ Estado actual del periodo: **{ultimo_est}** · Monto registrado: **${ultimo_monto:,.2f} MXN**")
+
+                            if not ya_entregado:
+                                with st.expander("📝 Registrar entrega de dinero / estado de este periodo", expanded=False):
+                                    ce1, ce2 = st.columns(2)
+                                    with ce1:
+                                        estado_entrega = st.selectbox(
+                                            "Estado del pago de productos:",
+                                            ["✅ Entregado", "⏳ Pendiente de entrega", "⚠️ Entrega parcial"],
+                                            key="sel_estado_entrega_dinero"
+                                        )
+                                    with ce2:
+                                        monto_ent = st.number_input(
+                                            "Monto entregado ($):",
+                                            min_value=0.0,
+                                            value=float(total_ingresos),
+                                            step=50.0,
+                                            format="%.2f",
+                                            key="num_monto_entregado"
+                                        )
+                                    notas_entrega = st.text_input(
+                                        "Notas (opcional):",
+                                        placeholder="Ej. Entregado en efectivo / pago de productos",
+                                        key="txt_notas_entrega"
+                                    )
+                                    if st.button("💾 Guardar estado de entrega", type="primary", use_container_width=True):
+                                        if registrar_entrega_dinero(
+                                            fecha_inicio=fecha_inicio,
+                                            fecha_fin=fecha_fin,
+                                            sucursal=suc_sel,
+                                            total_periodo=total_ingresos,
+                                            monto_entregado=monto_ent,
+                                            estado=estado_entrega,
+                                            notas=notas_entrega,
+                                            registrado_por=usuario_actual,
+                                        ):
+                                            st.success("¡Estado de entrega guardado correctamente!")
+                                            st.rerun()
+
+                            if not df_entregas.empty:
+                                with st.expander("📋 Historial de entregas de dinero registradas", expanded=False):
+                                    cols_ent = [
+                                        c for c in [
+                                            "Fecha_Registro", "Fecha_Inicio", "Fecha_Fin",
+                                            "Sucursal", "Total_Periodo", "Monto_Entregado",
+                                            "Estado", "Notas"
+                                        ] if c in df_entregas.columns
+                                    ]
+                                    st.dataframe(df_entregas[cols_ent], use_container_width=True, hide_index=True)
 
                         st.markdown("---")
                         st.dataframe(df_v_filtrado, use_container_width=True, hide_index=True)
