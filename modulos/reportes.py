@@ -104,6 +104,26 @@ def mostrar(df_catalogo, acceso_propietaria):
                         col_m2.metric("📉 Costo Total de Ventas", f"${total_costos_v:,.2f} MXN")
                         col_m3.metric("⭐ Ganancia Neta", f"${total_ganancias:,.2f} MXN")
 
+                        # --- FONDO NAVIDEÑO GLOBAL (10% DE LA GANANCIA DE TODOS LOS CLIENTES) ---
+                        porcentaje_navideno = 0.10
+                        fondo_navideno_periodo = max(0.0, float(total_ganancias)) * porcentaje_navideno
+                        ganancia_historica_total = pd.to_numeric(df_v["Ganancia"], errors="coerce").fillna(0.0).sum()
+                        fondo_navideno_historico = max(0.0, float(ganancia_historica_total)) * porcentaje_navideno
+
+                        st.markdown("---")
+                        st.markdown("### 🎄 Fondo Navideño (Todos los Clientes)")
+                        col_fn1, col_fn2 = st.columns(2)
+                        col_fn1.metric(
+                            "🎄 Fondo Navideño del Periodo Filtrado (10%)",
+                            f"${fondo_navideno_periodo:,.2f} MXN",
+                            help="10% de la ganancia neta acumulada de todos los clientes en el rango de fechas seleccionado."
+                        )
+                        col_fn2.metric(
+                            "🌟 Fondo Navideño Histórico Total (10%)",
+                            f"${fondo_navideno_historico:,.2f} MXN",
+                            help="10% de la ganancia neta de todas las ventas registradas en el sistema."
+                        )
+
                         # --- CONTROL DE ENTREGA DE DINERO / PAGO DE PRODUCTOS (SOLO ANA MARÍA) ---
                         if es_ana_maria:
                             st.markdown("---")
