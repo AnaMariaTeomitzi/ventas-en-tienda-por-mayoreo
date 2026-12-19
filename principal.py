@@ -1,5 +1,6 @@
 import streamlit as st
 import pandas as pd
+import time
 from datetime import datetime, timedelta
 import extra_streamlit_components as stx
 
@@ -15,7 +16,7 @@ st.set_page_config(page_title="Sistema de Ventas - Textiles Concepcion", layout=
 # Asegurar usuario admin inicial
 inicializar_usuario_admin_por_defecto()
 
-# --- GESTOR DE COOKIES PARA PERSISTENCIA EN CELULAR (10 HORAS) ---
+# --- GESTOR DE COOKIES PARA PERSISTENCIA EN CELULAR Y PC (10 HORAS) ---
 cookie_manager = stx.CookieManager(key="cookies_sesion_textiles")
 
 # --- ESTADO DE SESIÓN EN STREAMLIT ---
@@ -27,9 +28,14 @@ if "autenticado" not in st.session_state:
 
 # --- RESTAURAR SESIÓN DESDE COOKIE (SI NO HA EXPIRADO) ---
 if not st.session_state.autenticado:
-    c_user = cookie_manager.get("tx_usuario")
-    c_rol = cookie_manager.get("tx_rol")
-    c_suc = cookie_manager.get("tx_sucursal")
+    cookies = cookie_manager.get_all()
+    if cookies is None:
+        st.info("⏳ Verificando sesión...")
+        st.stop()
+
+    c_user = cookies.get("tx_usuario")
+    c_rol = cookies.get("tx_rol")
+    c_suc = cookies.get("tx_sucursal")
     if c_user and c_rol and c_suc:
         st.session_state.autenticado = True
         st.session_state.usuario = c_user
@@ -63,6 +69,7 @@ if not st.session_state.autenticado:
                     st.session_state.rol = rol_verificado
                     st.session_state.sucursal = sucursal_verificada
                     st.success("¡Acceso concedido!")
+                    time.sleep(0.5)
                     st.rerun()
                 else:
                     st.error("Usuario, contraseña incorrectos o cuenta desactivada.")
@@ -90,6 +97,7 @@ if st.sidebar.button("🚪 Cerrar Sesión", type="secondary"):
     st.session_state.usuario = ""
     st.session_state.rol = ""
     st.session_state.sucursal = ""
+    time.sleep(0.5)
     st.rerun()
 
 st.sidebar.divider()
