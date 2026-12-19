@@ -1,5 +1,7 @@
 import streamlit as st
 import pandas as pd
+from datetime import datetime, timedelta
+import extra_streamlit_components as stx
 
 # Importar funciones desde la carpeta modulos
 from modulos.base_datos import obtener_catalogo, CATALOGO_FILE, HISTORIAL_COSTOS_FILE, VENTAS_FILE, COMPRAS_FILE, limpiar_y_preparar_catalogo, registrar_en_historial
@@ -13,12 +15,27 @@ st.set_page_config(page_title="Sistema de Ventas - Textiles Concepcion", layout=
 # Asegurar usuario admin inicial
 inicializar_usuario_admin_por_defecto()
 
+# --- GESTOR DE COOKIES PARA PERSISTENCIA EN CELULAR (10 HORAS) ---
+cookie_manager = stx.CookieManager(key="cookies_sesion_textiles")
+
 # --- ESTADO DE SESIÓN EN STREAMLIT ---
 if "autenticado" not in st.session_state:
     st.session_state.autenticado = False
     st.session_state.usuario = ""
     st.session_state.rol = ""
     st.session_state.sucursal = ""
+
+# --- RESTAURAR SESIÓN DESDE COOKIE (SI NO HA EXPIRADO) ---
+if not st.session_state.autenticado:
+    c_user = cookie_manager.get("tx_usuario")
+    c_rol = cookie_manager.get("tx_rol")
+    c_suc = cookie_manager.get("tx_sucursal")
+    if c_user and c_rol and c_suc:
+        st.session_state.autenticado = True
+        st.session_state.usuario = c_user
+        st.session_state.rol = c_rol
+        st.session_state.sucursal = c_suc
+        st.rerun()
 
 # --- PANTALLA DE ACCESO (SI NO HA INICIADO SESIÓN) ---
 if not st.session_state.autenticado:
@@ -36,6 +53,11 @@ if not st.session_state.autenticado:
             if submit_login:
                 rol_verificado, sucursal_verificada = verificar_credenciales(input_user, input_pass)
                 if rol_verificado:
+                    expira = datetime.now() + timedelta(hours=10)
+                    cookie_manager.set("tx_usuario", input_user, expires_at=expira, key="set_u")
+                    cookie_manager.set("tx_rol", rol_verificado, expires_at=expira, key="set_r")
+                    cookie_manager.set("tx_sucursal", sucursal_verificada, expires_at=expira, key="set_s")
+
                     st.session_state.autenticado = True
                     st.session_state.usuario = input_user
                     st.session_state.rol = rol_verificado
@@ -61,6 +83,9 @@ st.sidebar.title("📌 Menú Principal")
 st.sidebar.success(f"👤 Sesión: {usuario_actual}\n📍 Sucursal: {sucursal_usuario}\n🛡️ Rol: {rol_usuario}")
 
 if st.sidebar.button("🚪 Cerrar Sesión", type="secondary"):
+    cookie_manager.delete("tx_usuario", key="del_u")
+    cookie_manager.delete("tx_rol", key="del_r")
+    cookie_manager.delete("tx_sucursal", key="del_s")
     st.session_state.autenticado = False
     st.session_state.usuario = ""
     st.session_state.rol = ""
