@@ -4,6 +4,7 @@ from datetime import datetime
 import os
 from .base_datos import COMPRAS_FILE, obtener_historial_ventas
 
+
 def mostrar(df_catalogo, acceso_propietaria):
     if not acceso_propietaria:
         st.error("⛔ Acceso denegado. Esta sección requiere la contraseña de Propietaria.")
@@ -19,36 +20,72 @@ def mostrar(df_catalogo, acceso_propietaria):
         with tab_ventas:
             st.markdown("### 📈 Historial General de Ventas")
             try:
-                # OBTENEMOS EL HISTORIAL DIRECTAMENTE DESDE LA BASE DE DATOS DE TURSO
+                # OBTENEMOS EL HISTORIAL DIRECTAMENTE DESDE LA BASE DE DATOS
                 df_v = obtener_historial_ventas()
-                
+
                 if df_v is not None and not df_v.empty:
-                    # --- FILTRO POR RANGO DE FECHAS ---
-                    st.markdown("#### 📅 Filtrar Ventas por Rango de Fechas")
-                    
+                    # Asegurar que existan las columnas Numero_Ticket y Atendido_Por
+                    if "Numero_Ticket" not in df_v.columns:
+                        df_v["Numero_Ticket"] = "Sin registro"
+                    else:
+                        df_v["Numero_Ticket"] = df_v["Numero_Ticket"].fillna("Sin registro").replace("", "Sin registro")
+
+                    if "Atendido_Por" not in df_v.columns:
+                        df_v["Atendido_Por"] = "Sin registro"
+                    else:
+                        df_v["Atendido_Por"] = df_v["Atendido_Por"].fillna("Sin registro").replace("", "Sin registro")
+
+                    # --- FILTROS: FECHAS, EMPLEADO Y SUCURSAL ---
+                    st.markdown("#### 📅 Filtrar Ventas")
+                    col_f1, col_f2, col_f3, col_f4 = st.columns(4)
+
                     if "Fecha" in df_v.columns:
-                        df_v["Fecha_dt"] = pd.to_datetime(df_v["Fecha"], errors='coerce')
-                        
+                        df_v["Fecha_dt"] = pd.to_datetime(df_v["Fecha"], errors="coerce")
                         min_fecha = df_v["Fecha_dt"].min().date() if not df_v["Fecha_dt"].isna().all() else datetime.now().date()
                         max_fecha = df_v["Fecha_dt"].max().date() if not df_v["Fecha_dt"].isna().all() else datetime.now().date()
 
-                        col_f1, col_f2 = st.columns(2)
                         with col_f1:
                             fecha_inicio = st.date_input("Fecha de Inicio", value=min_fecha, format="YYYY-MM-DD")
                         with col_f2:
                             fecha_fin = st.date_input("Fecha de Fin", value=max_fecha, format="YYYY-MM-DD")
 
-                        mask_fecha = (df_v["Fecha_dt"].dt.date >= fecha_inicio) & (df_v["Fecha_dt"].dt.date <= fecha_fin)
-                        df_v_filtrado = df_v.loc[mask_fecha].copy()
-                        df_v_filtrado = df_v_filtrado.drop(columns=["Fecha_dt"], errors="ignore")
+                        mask = (df_v["Fecha_dt"].dt.date >= fecha_inicio) & (df_v["Fecha_dt"].dt.date <= fecha_fin)
                     else:
-                        df_v_filtrado = df_v.copy()
-                    # ----------------------------------
+                        fecha_inicio = datetime.now().date()
+                        fecha_fin = datetime.now().date()
+                        mask = pd.Series(True, index=df_v.index)
+
+                    with col_f3:
+                        lista_vendedores = ["Todos"] + sorted(df_v["Atendido_Por"].astype(str).str.strip().unique().tolist())
+                        vendedor_sel = st.selectbox("Atendido por:", lista_vendedores)
+                        if vendedor_sel != "Todos":
+                            mask = mask & (df_v["Atendido_Por"].astype(str).str.strip() == vendedor_sel)
+
+                    with col_f4:
+                        if "Sucursal" in df_v.columns:
+                            lista_suc = ["Todas"] + sorted(df_v["Sucursal"].dropna().astype(str).str.strip().unique().tolist())
+                            suc_sel = st.selectbox("Sucursal:", lista_suc)
+                            if suc_sel != "Todas":
+                                mask = mask & (df_v["Sucursal"].astype(str).str.strip() == suc_sel)
+
+                    df_v_filtrado = df_v.loc[mask].copy()
+                    df_v_filtrado = df_v_filtrado.drop(columns=["Fecha_dt"], errors="ignore")
+
+                    # Ordenar columnas para que Folio y Atendido_Por sean visibles al inicio
+                    cols_prioritarias = [
+                        "Fecha_Hora", "Numero_Ticket", "Atendido_Por", "Sucursal",
+                        "Cliente", "Producto", "Cantidad", "Precio_Unitario",
+                        "Total_Venta", "Ganancia", "Metodo_Pago"
+                    ]
+                    cols_ordenadas = [c for c in cols_prioritarias if c in df_v_filtrado.columns] + [
+                        c for c in df_v_filtrado.columns if c not in cols_prioritarias
+                    ]
+                    df_v_filtrado = df_v_filtrado[cols_ordenadas]
 
                     if not df_v_filtrado.empty:
-                        total_ingresos = pd.to_numeric(df_v_filtrado["Total_Venta"], errors='coerce').sum()
-                        total_costos_v = pd.to_numeric(df_v_filtrado["Costo_Total"], errors='coerce').sum()
-                        total_ganancias = pd.to_numeric(df_v_filtrado["Ganancia"], errors='coerce').sum()
+                        total_ingresos = pd.to_numeric(df_v_filtrado["Total_Venta"], errors="coerce").sum()
+                        total_costos_v = pd.to_numeric(df_v_filtrado["Costo_Total"], errors="coerce").sum()
+                        total_ganancias = pd.to_numeric(df_v_filtrado["Ganancia"], errors="coerce").sum()
 
                         col_m1, col_m2, col_m3 = st.columns(3)
                         col_m1.metric("💵 Ingresos Totales", f"${total_ingresos:,.2f} MXN")
@@ -56,9 +93,9 @@ def mostrar(df_catalogo, acceso_propietaria):
                         col_m3.metric("⭐ Ganancia Neta", f"${total_ganancias:,.2f} MXN")
 
                         st.markdown("---")
-                        st.dataframe(df_v_filtrado, use_container_width=True)
+                        st.dataframe(df_v_filtrado, use_container_width=True, hide_index=True)
 
-                        csv_ventas = df_v_filtrado.to_csv(index=False).encode('utf-8')
+                        csv_ventas = df_v_filtrado.to_csv(index=False).encode("utf-8")
                         st.download_button(
                             label="📥 Descargar Reporte Filtrado en CSV",
                             data=csv_ventas,
@@ -67,7 +104,7 @@ def mostrar(df_catalogo, acceso_propietaria):
                             use_container_width=True
                         )
                     else:
-                        st.warning("⚠️ No se encontraron ventas registradas en el rango de fechas seleccionado.")
+                        st.warning("⚠️ No se encontraron ventas registradas con los filtros seleccionados.")
                 else:
                     st.info("Aún no hay registros de ventas en la base de datos.")
             except Exception as e:
@@ -87,18 +124,22 @@ def mostrar(df_catalogo, acceso_propietaria):
 
                         st.markdown("### 💸 Registrar Abono o Pago a Proveedor")
                         proveedores_pendientes = df_compras[df_compras["Estado"] == "Pendiente"]["Proveedor"].unique().tolist()
-                        
+
                         if proveedores_pendientes:
                             prov_sel = st.selectbox("Selecciona Proveedor con adeudo:", proveedores_pendientes)
                             compras_prov = df_compras[(df_compras["Proveedor"] == prov_sel) & (df_compras["Estado"] == "Pendiente")]
-                            
-                            opciones_compra_id = compras_prov["Fecha_Hora"].astype(str) + " - " + compras_prov["Producto"].astype(str) + " (Saldo: $" + compras_prov["Saldo_Adeudado"].astype(str) + ")"
+
+                            opciones_compra_id = (
+                                compras_prov["Fecha_Hora"].astype(str)
+                                + " - " + compras_prov["Producto"].astype(str)
+                                + " (Saldo: $" + compras_prov["Saldo_Adeudado"].astype(str) + ")"
+                            )
                             compra_adeudar_str = st.selectbox("Selecciona la factura o compra:", opciones_compra_id)
 
                             if compra_adeudar_str:
                                 idx_compra_real = opciones_compra_id[opciones_compra_id == compra_adeudar_str].index[0]
                                 saldo_actual_linea = float(df_compras.loc[idx_compra_real, "Saldo_Adeudado"])
-                                
+
                                 monto_abono = st.number_input("Monto a abonar ($):", min_value=0.0, max_value=saldo_actual_linea, value=saldo_actual_linea, step=50.0)
 
                                 if st.button("✅ Aplicar Abono / Liquidar", use_container_width=True):
@@ -107,7 +148,7 @@ def mostrar(df_catalogo, acceso_propietaria):
                                     df_compras.loc[idx_compra_real, "Monto_Pagado"] = float(df_compras.loc[idx_compra_real, "Monto_Pagado"]) + monto_abono
                                     if nuevo_saldo <= 0:
                                         df_compras.loc[idx_compra_real, "Estado"] = "Pagado"
-                                    
+
                                     df_compras.to_csv(COMPRAS_FILE, index=False)
                                     st.success(f"¡Abono registrado correctamente! Saldo restante: ${nuevo_saldo:,.2f} MXN")
                                     st.rerun()
