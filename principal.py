@@ -5,7 +5,17 @@ from datetime import datetime, timedelta
 import extra_streamlit_components as stx
 
 # Importar funciones desde la carpeta modulos
-from modulos.base_datos import obtener_catalogo, CATALOGO_FILE, HISTORIAL_COSTOS_FILE, VENTAS_FILE, COMPRAS_FILE, limpiar_y_preparar_catalogo, registrar_en_historial
+from modulos.base_datos import (
+    obtener_catalogo,
+    CATALOGO_FILE,
+    HISTORIAL_COSTOS_FILE,
+    VENTAS_FILE,
+    COMPRAS_FILE,
+    limpiar_y_preparar_catalogo,
+    registrar_en_historial,
+    obtener_umbrales_mayoreo,
+    guardar_umbrales_mayoreo,
+)
 from modulos.usuarios_db import inicializar_usuario_admin_por_defecto, verificar_credenciales
 
 # Importar módulos de secciones (incluyendo config_impresora)
@@ -136,19 +146,26 @@ opcion_menu = st.sidebar.radio("Selecciona una sección:", opciones_disponibles)
 st.sidebar.divider()
 st.sidebar.header("⚙️ Umbrales de Mayoreo ($)")
 
+# Cargar siempre los valores reales guardados en la base de datos
+m1_guardado, m2_guardado, esp_guardado = obtener_umbrales_mayoreo()
+
 if acceso_propietaria:
     editar_umbrales = st.sidebar.toggle("🔓 Desbloquear umbrales", value=False)
-    monto_mayoreo_1 = st.sidebar.number_input("Mayoreo 1 desde:", value=1000.0, step=100.0, disabled=not editar_umbrales)
-    monto_mayoreo_2 = st.sidebar.number_input("Mayoreo 2 desde:", value=2500.0, step=100.0, disabled=not editar_umbrales)
-    monto_especial = st.sidebar.number_input("Precio Especial desde:", value=5000.0, step=100.0, disabled=not editar_umbrales)
+    monto_mayoreo_1 = st.sidebar.number_input("Mayoreo 1 desde:", value=m1_guardado, step=100.0, disabled=not editar_umbrales)
+    monto_mayoreo_2 = st.sidebar.number_input("Mayoreo 2 desde:", value=m2_guardado, step=100.0, disabled=not editar_umbrales)
+    monto_especial = st.sidebar.number_input("Precio Especial desde:", value=esp_guardado, step=100.0, disabled=not editar_umbrales)
     if not editar_umbrales:
         st.sidebar.caption("🔒 Bloqueados para evitar cambios por error.")
     else:
-        st.sidebar.success("🔓 Umbrales editables")
+        if st.sidebar.button("💾 Guardar umbrales", type="primary", use_container_width=True):
+            if guardar_umbrales_mayoreo(monto_mayoreo_1, monto_mayoreo_2, monto_especial):
+                st.sidebar.success("✅ Umbrales guardados en la base de datos.")
+                time.sleep(0.5)
+                st.rerun()
 else:
-    monto_mayoreo_1 = 1000.0
-    monto_mayoreo_2 = 2500.0
-    monto_especial = 5000.0
+    monto_mayoreo_1 = m1_guardado
+    monto_mayoreo_2 = m2_guardado
+    monto_especial = esp_guardado
     st.sidebar.info(f"🔒 Umbrales actuales:\n- M1: ${monto_mayoreo_1:,.0f}\n- M2: ${monto_mayoreo_2:,.0f}\n- Esp: ${monto_especial:,.0f}")
 
 # Cargar catálogo actual
