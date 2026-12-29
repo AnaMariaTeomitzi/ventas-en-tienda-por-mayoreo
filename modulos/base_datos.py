@@ -564,6 +564,35 @@ def obtener_entregas_dinero():
     except Exception:
         return pd.DataFrame()
 
+def actualizar_estado_entrega_dinero(id_entrega, nuevo_estado, nuevo_monto=None, nuevas_notas=None):
+    """Actualiza el estatus (y opcionalmente monto/notas) de un registro existente en entregas_dinero."""
+    tipo, conn = conectar_db()
+    try:
+        _asegurar_tabla_entregas_dinero(tipo, conn)
+        ahora_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        campos = ["Estado = ?", "Fecha_Registro = ?"]
+        params = [str(nuevo_estado), ahora_str]
+
+        if nuevo_monto is not None:
+            campos.append("Monto_Entregado = ?")
+            params.append(float(nuevo_monto))
+        if nuevas_notas is not None:
+            campos.append("Notas = ?")
+            params.append(str(nuevas_notas).strip())
+
+        params.append(int(id_entrega))
+        sql = f"UPDATE entregas_dinero SET {', '.join(campos)} WHERE id = ?;"
+
+        if tipo == "turso":
+            conn.execute(sql, tuple(params))
+        else:
+            conn.cursor().execute(sql, tuple(params))
+            conn.commit()
+        return True
+    except Exception as e:
+        st.error(f"Error al actualizar estado de entrega: {e}")
+        return False
+
 def obtener_umbrales_mayoreo():
     """Devuelve (mayoreo_1, mayoreo_2, especial) guardados en la BD."""
     tipo, conn = conectar_db()
