@@ -79,6 +79,20 @@ def _asegurar_tabla_entregas_dinero(tipo, conn):
         conn.cursor().execute(sql)
         conn.commit()
 
+def _asegurar_tabla_configuracion(tipo, conn):
+    """Crea la tabla configuracion si no existe."""
+    sql = """
+        CREATE TABLE IF NOT EXISTS configuracion (
+            Clave TEXT PRIMARY KEY,
+            Valor TEXT
+        );
+    """
+    if tipo == "turso":
+        conn.execute(sql)
+    else:
+        conn.cursor().execute(sql)
+        conn.commit()
+
 def inicializar_tablas():
     """Crea las tablas necesarias y asegura las columnas nuevas sin borrar datos."""
     tipo, conn = conectar_db()
@@ -174,6 +188,7 @@ def inicializar_tablas():
         _asegurar_columnas_ventas(tipo, conn)
         _asegurar_tabla_carrito_temporal(tipo, conn)
         _asegurar_tabla_entregas_dinero(tipo, conn)
+        _asegurar_tabla_configuracion(tipo, conn)
     except Exception as e:
         st.error(f"Error al inicializar tablas: {e}")
 
@@ -548,3 +563,53 @@ def obtener_entregas_dinero():
             return pd.read_sql("SELECT * FROM entregas_dinero ORDER BY id DESC;", conn)
     except Exception:
         return pd.DataFrame()
+
+def obtener_umbrales_mayoreo():
+    """Devuelve (mayoreo_1, mayoreo_2, especial) guardados en la BD."""
+    tipo, conn = conectar_db()
+    defaults = {"mayoreo_1": 1000.0, "mayoreo_2": 2500.0, "especial": 5000.0}
+    try:
+        _asegurar_tabla_configuracion(tipo, conn)
+        if tipo == "turso":
+            rs = conn.execute("SELECT Clave, Valor FROM configuracion;")
+            for row in rs.rows:
+                if row[0] in defaults:
+                    defaults[row[0]] = float(row[1])
+        else:
+            cur = conn.cursor()
+            cur.execute("SELECT Clave, Valor FROM configuracion;")
+            for clave, valor in cur.fetchall():
+                if clave in defaults:
+                    defaults[clave] = float(valor)
+    except Exception:
+        pass
+    return defaults["mayoreo_1"], defaults["mayoreo_2"], defaults["especial"]
+
+def guardar_umbrales_mayoreo(m1, m2, esp):
+    """Guarda los tres umbrales en la BD para que persistan entre sesiones."""
+    tipo, conn = conectar_db()
+    try:
+        _asegurar_tabla_configuracion(tipo, conn)
+        pares = [
+            ("mayoreo_1", str(float(m1))),
+            ("mayoreo_2", str(float(m2))),
+            ("especial", str(float(esp))),
+        ]
+        if tipo == "turso":
+            for clave, valor in pares:
+                conn.execute(
+                    "INSERT OR REPLACE INTO configuracion (Clave, Valor) VALUES (?, ?);",
+                    (clave, valor),
+                )
+        else:
+            cur = conn.cursor()
+            for clave, valor in pares:
+                cur.execute(
+                    "INSERT OR REPLACE INTO configuracion (Clave, Valor) VALUES (?, ?);",
+                    (clave, valor),
+                )
+            conn.commit()
+        return True
+    except Exception as e:
+        st.error(f"Error al guardar umbrales: {e}")
+        return False
