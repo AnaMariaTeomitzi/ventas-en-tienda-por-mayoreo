@@ -1,6 +1,7 @@
 import streamlit as st
 import pandas as pd
 import plotly.express as px
+import streamlit.components.v1 as components
 from datetime import datetime
 import os
 from .base_datos import (
@@ -8,6 +9,7 @@ from .base_datos import (
     obtener_historial_ventas,
     registrar_entrega_dinero,
     obtener_entregas_dinero,
+    actualizar_estado_entrega_dinero,
 )
 
 
@@ -143,14 +145,40 @@ def mostrar(df_catalogo, acceso_propietaria):
                                     ultimo_est = str(reg_exacto.iloc[0]["Estado"])
                                     ultimo_monto = float(reg_exacto.iloc[0]["Monto_Entregado"] or 0.0)
                                     ultima_fecha = str(reg_exacto.iloc[0]["Fecha_Registro"])
+                                    ultimo_id = int(reg_exacto.iloc[0]["id"])
                                     if "Entregado" in ultimo_est:
                                         ya_entregado = True
                                         st.success(f"✅ **Dinero entregado** para este periodo: **${ultimo_monto:,.2f} MXN** · Registrado el {ultima_fecha}")
                                     else:
                                         st.warning(f"⏳ Estado actual del periodo: **{ultimo_est}** · Monto registrado: **${ultimo_monto:,.2f} MXN**")
+                                        if st.button("✅ Marcar este registro como Entregado", key=f"btn_entregar_actual_{ultimo_id}", type="primary"):
+                                            if actualizar_estado_entrega_dinero(ultimo_id, "✅ Entregado"):
+                                                st.success("¡Estatus actualizado a Entregado en el mismo renglón!")
+                                                st.rerun()
 
                             if not ya_entregado:
-                                with st.expander("📝 Registrar entrega de dinero / estado de este periodo", expanded=False):
+                                with st.expander("📝 Registrar nueva entrega de dinero / estado de este periodo", expanded=False):
+                                    tipo_monto_ent = st.radio(
+                                        "¿Qué monto vas a entregar?",
+                                        [
+                                            f"💵 Venta Total (${total_ingresos:,.2f})",
+                                            f"📉 Costo Total (${total_costos_v:,.2f})",
+                                            "✏️ Otro monto manual",
+                                        ],
+                                        horizontal=True,
+                                        key="radio_tipo_monto_entrega"
+                                    )
+
+                                    if "Costo Total" in tipo_monto_ent:
+                                        monto_sugerido = float(total_costos_v)
+                                        nota_def = f"Entrega de Costo Total del {fecha_inicio} al {fecha_fin}"
+                                    elif "Venta Total" in tipo_monto_ent:
+                                        monto_sugerido = float(total_ingresos)
+                                        nota_def = f"Entrega de Venta Total del {fecha_inicio} al {fecha_fin}"
+                                    else:
+                                        monto_sugerido = float(total_ingresos)
+                                        nota_def = f"Entrega manual del {fecha_inicio} al {fecha_fin}"
+
                                     ce1, ce2 = st.columns(2)
                                     with ce1:
                                         estado_entrega = st.selectbox(
@@ -160,16 +188,16 @@ def mostrar(df_catalogo, acceso_propietaria):
                                         )
                                     with ce2:
                                         monto_ent = st.number_input(
-                                            "Monto entregado ($):",
+                                            "Monto a entregar ($):",
                                             min_value=0.0,
-                                            value=float(total_ingresos),
+                                            value=monto_sugerido,
                                             step=50.0,
                                             format="%.2f",
-                                            key="num_monto_entregado"
+                                            key=f"num_monto_entregado_{tipo_monto_ent[:10]}"
                                         )
                                     notas_entrega = st.text_input(
                                         "Notas (opcional):",
-                                        placeholder="Ej. Entregado en efectivo / pago de productos",
+                                        value=nota_def,
                                         key="txt_notas_entrega"
                                     )
                                     if st.button("💾 Guardar estado de entrega", type="primary", use_container_width=True):
@@ -186,16 +214,123 @@ def mostrar(df_catalogo, acceso_propietaria):
                                             st.success("¡Estado de entrega guardado correctamente!")
                                             st.rerun()
 
+                            # --- IMPRIMIR CONCEPTOS DEL PERIODO (COSTO TOTAL / VENTA TOTAL) ---
+                            with st.expander("🖨️ Imprimir conceptos que corresponden a este total", expanded=False):
+                                df_conceptos = df_v_filtrado.copy()
+                                df_conceptos["Cantidad_num"] = pd.to_numeric(df_conceptos.get("Cantidad", 0), errors="coerce").fillna(0.0)
+                                df_conceptos["Costo_num"] = pd.to_numeric(df_conceptos.get("Costo_Total", 0), errors="coerce").fillna(0.0)
+                                df_conceptos["Venta_num"] = pd.to_numeric(df_conceptos.get("Total_Venta", 0), errors="coerce").fillna(0.0)
+
+                                df_resumen_conc = df_conceptos.groupby("Producto", as_index=False).agg(
+                                    Cantidad=("Cantidad_num", "sum"),
+                                    Costo_Total=("Costo_num", "sum"),
+                                    Venta_Total=("Venta_num", "sum"),
+                                ).sort_values(by="Producto")
+
+                                modo_imp = st.radio(
+                                    "Mostrar en el comprobante:",
+                                    ["Costo Total y Venta Total", "Solo Costo Total", "Solo Venta Total"],
+                                    horizontal=True,
+                                    key="radio_modo_impresion_entrega"
+                                )
+
+                                filas_html = ""
+                                for _, r_c in df_resumen_conc.iterrows():
+                                    cant_c = float(r_c["Cantidad"])
+                                    cant_txt = f"{int(cant_c)}" if cant_c.is_integer() else f"{cant_c:.2f}"
+                                    prod_txt = str(r_c["Producto"])
+                                    costo_txt = f"${float(r_c['Costo_Total']):,.2f}"
+                                    venta_txt = f"${float(r_c['Venta_Total']):,.2f}"
+
+                                    if modo_imp == "Solo Costo Total":
+                                        cols_val = f"<td style='text-align:right;'>{costo_txt}</td>"
+                                    elif modo_imp == "Solo Venta Total":
+                                        cols_val = f"<td style='text-align:right;'>{venta_txt}</td>"
+                                    else:
+                                        cols_val = f"<td style='text-align:right;'>{costo_txt}</td><td style='text-align:right;'>{venta_txt}</td>"
+
+                                    filas_html += f"<tr><td>{prod_txt}</td><td style='text-align:center;'>{cant_txt}</td>{cols_val}</tr>"
+
+                                if modo_imp == "Solo Costo Total":
+                                    th_vals = "<th style='text-align:right;'>Costo</th>"
+                                    resumen_tot_html = f"<b>COSTO TOTAL: ${total_costos_v:,.2f} MXN</b>"
+                                elif modo_imp == "Solo Venta Total":
+                                    th_vals = "<th style='text-align:right;'>Venta</th>"
+                                    resumen_tot_html = f"<b>VENTA TOTAL: ${total_ingresos:,.2f} MXN</b>"
+                                else:
+                                    th_vals = "<th style='text-align:right;'>Costo</th><th style='text-align:right;'>Venta</th>"
+                                    resumen_tot_html = f"<b>COSTO TOTAL: ${total_costos_v:,.2f} MXN</b><br><b>VENTA TOTAL: ${total_ingresos:,.2f} MXN</b>"
+
+                                html_impresion = f"""
+                                <div id="area_impresion_entrega" style="font-family: 'Courier New', monospace; background: #fff; padding: 14px; border: 1px solid #ddd; border-radius: 8px;">
+                                    <div style="text-align:center; font-weight:bold; font-size:14px;">TEXTILES CONCEPCION</div>
+                                    <div style="text-align:center; font-size:11px;">RELACIÓN DE CONCEPTOS - ENTREGA DE DINERO</div>
+                                    <div style="text-align:center; font-size:11px;">Periodo: {fecha_inicio} al {fecha_fin} | Sucursal: {suc_sel}</div>
+                                    <hr style="border-top: 1px dashed #000;">
+                                    <table style="width:100%; border-collapse:collapse; font-size:11px;">
+                                        <thead>
+                                            <tr style="border-bottom: 1px solid #000;">
+                                                <th style="text-align:left;">Concepto</th>
+                                                <th style="text-align:center;">Cant.</th>
+                                                {th_vals}
+                                            </tr>
+                                        </thead>
+                                        <tbody>
+                                            {filas_html}
+                                        </tbody>
+                                    </table>
+                                    <hr style="border-top: 1px dashed #000;">
+                                    <div style="text-align:right; font-size:12px;">
+                                        {resumen_tot_html}
+                                    </div>
+                                    <br>
+                                    <div style="text-align:center;">
+                                        <button onclick="window.print()" style="padding:10px 18px; background:#1976d2; color:#fff; border:none; border-radius:6px; font-weight:bold; cursor:pointer;">
+                                            🖨️ Imprimir / Guardar PDF
+                                        </button>
+                                    </div>
+                                </div>
+                                """
+                                components.html(html_impresion, height=min(550, 190 + len(df_resumen_conc) * 26), scrolling=True)
+
+                            # --- HISTORIAL CON OPCIÓN DE CAMBIAR ESTATUS EN EL MISMO RENGLÓN ---
                             if not df_entregas.empty:
-                                with st.expander("📋 Historial de entregas de dinero registradas", expanded=False):
+                                with st.expander("📋 Historial de entregas y cambiar estatus (Pendiente → Entregado)", expanded=False):
                                     cols_ent = [
                                         c for c in [
-                                            "Fecha_Registro", "Fecha_Inicio", "Fecha_Fin",
+                                            "id", "Fecha_Registro", "Fecha_Inicio", "Fecha_Fin",
                                             "Sucursal", "Total_Periodo", "Monto_Entregado",
                                             "Estado", "Notas"
                                         ] if c in df_entregas.columns
                                     ]
                                     st.dataframe(df_entregas[cols_ent], use_container_width=True, hide_index=True)
+
+                                    pendientes = df_entregas[~df_entregas["Estado"].astype(str).str.contains("Entregado", na=False)]
+                                    if not pendientes.empty and "id" in pendientes.columns:
+                                        st.markdown("##### 🔄 Cambiar estatus de un registro existente")
+                                        opciones_upd = {
+                                            f"ID {int(r['id'])} | {r['Fecha_Inicio']} al {r['Fecha_Fin']} | {r['Sucursal']} | ${float(r['Monto_Entregado'] or 0):,.2f} ({r['Estado']})": int(r["id"])
+                                            for _, r in pendientes.iterrows()
+                                        }
+                                        sel_label = st.selectbox(
+                                            "Selecciona el renglón a actualizar:",
+                                            list(opciones_upd.keys()),
+                                            key="sel_upd_entrega"
+                                        )
+                                        cu1, cu2 = st.columns([2, 1])
+                                        with cu1:
+                                            nuevo_est_sel = st.selectbox(
+                                                "Nuevo estatus:",
+                                                ["✅ Entregado", "⚠️ Entrega parcial", "⏳ Pendiente de entrega"],
+                                                key="sel_nuevo_est_entrega"
+                                            )
+                                        with cu2:
+                                            st.write("")
+                                            st.write("")
+                                            if st.button("✅ Actualizar estatus", type="primary", use_container_width=True, key="btn_upd_estatus_entrega"):
+                                                if actualizar_estado_entrega_dinero(opciones_upd[sel_label], nuevo_est_sel):
+                                                    st.success("¡Estatus actualizado en el mismo renglón!")
+                                                    st.rerun()
 
                         st.markdown("---")
                         st.dataframe(df_v_filtrado, use_container_width=True, hide_index=True)
