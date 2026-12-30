@@ -779,6 +779,52 @@ def mostrar(df_catalogo, acceso_propietaria):
                 tabla_piv = df_resumen_comp.pivot(index="Periodo_Mes", columns="Año", values="Total_Venta").fillna(0.0)
                 st.dataframe(tabla_piv, use_container_width=True)
 
+                # --- SUGERENCIA DE SURTIDO POR MES (INCLUYENDO ENERO 2026) ---
+                if os.path.exists(HIST_FILE):
+                    st.markdown("---")
+                    st.markdown("### 🛒 ¿Qué surtir y qué quitar? (Basado en tu Excel histórico)")
+                    df_h_det = pd.read_csv(HIST_FILE)
+                    df_h_det["Año"] = df_h_det["Año"].astype(str)
+                    df_h_det["Cantidad"] = pd.to_numeric(df_h_det["Cantidad"], errors="coerce").fillna(0.0)
+                    df_h_det["Total_Venta"] = pd.to_numeric(df_h_det["Total_Venta"], errors="coerce").fillna(0.0)
+
+                    periodos_disp = sorted(df_h_det["Periodo_Mes"].dropna().unique().tolist())
+                    anios_disp = sorted(df_h_det["Año"].dropna().unique().tolist())
+
+                    cs1, cs2, cs3 = st.columns(3)
+                    with cs1:
+                        anio_base = st.selectbox("Año a revisar:", anios_disp, index=len(anios_disp) - 1, key="sel_anio_surtido")
+                    with cs2:
+                        idx_ene = periodos_disp.index("Enero") if "Enero" in periodos_disp else 0
+                        mes_base = st.selectbox("Mes a revisar:", periodos_disp, index=idx_ene, key="sel_mes_surtido")
+                    with cs3:
+                        min_pzas_surtir = st.number_input("Mínimo piezas para surtir fuerte:", min_value=1, max_value=50, value=3, step=1, key="num_min_surtir")
+
+                    df_mes_hist = df_h_det[
+                        (df_h_det["Año"] == anio_base) & (df_h_det["Periodo_Mes"] == mes_base)
+                    ].copy()
+
+                    if not df_mes_hist.empty:
+                        df_sug = df_mes_hist.groupby("Concepto", as_index=False).agg(
+                            Piezas_Vendidas=("Cantidad", "sum"),
+                            Venta_Total=("Total_Venta", "sum"),
+                        ).sort_values(by=["Piezas_Vendidas", "Venta_Total"], ascending=[False, False])
+
+                        def _accion_surtido(pzas):
+                            if pzas >= min_pzas_surtir:
+                                return "🔥 Surtir fuerte"
+                            elif pzas == 2:
+                                return "🟡 Mantener / Surtir poco"
+                            else:
+                                return "🧹 Evaluar quitar (solo 1 pza)"
+
+                        df_sug["Accion_Sugerida"] = df_sug["Piezas_Vendidas"].apply(_accion_surtido)
+
+                        st.caption(f"Mostrando **{len(df_sug)}** artículos vendidos en **{mes_base} {anio_base}**.")
+                        st.dataframe(df_sug, use_container_width=True, hide_index=True)
+                    else:
+                        st.info(f"Aún no hay registros guardados para {mes_base} {anio_base}.")
+
                 if os.path.exists(HIST_FILE):
                     if st.button("🗑️ Borrar histórico Excel guardado", type="secondary"):
                         os.remove(HIST_FILE)
