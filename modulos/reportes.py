@@ -4,6 +4,7 @@ import plotly.express as px
 import streamlit.components.v1 as components
 from datetime import datetime
 import os
+import unicodedata
 from .base_datos import (
     COMPRAS_FILE,
     obtener_historial_ventas,
@@ -11,6 +12,17 @@ from .base_datos import (
     obtener_entregas_dinero,
     actualizar_estado_entrega_dinero,
 )
+
+
+def _normalizar_texto(texto):
+    if pd.isna(texto):
+        return ""
+    s = str(texto).strip().lower()
+    s = "".join(
+        c for c in unicodedata.normalize("NFD", s)
+        if unicodedata.category(c) != "Mn"
+    )
+    return " ".join(s.split())
 
 
 def mostrar(df_catalogo, acceso_propietaria):
@@ -48,7 +60,7 @@ def mostrar(df_catalogo, acceso_propietaria):
                     else:
                         df_v["Atendido_Por"] = df_v["Atendido_Por"].fillna("Sin registro").replace("", "Sin registro")
 
-                    # --- FILTROS: FECHAS, EMPLEADO Y SUCURSAL ---
+                    # --- FILTROS: FECHAS, EMPLEADO Y SUCURSAL (NORMALIZADOS) ---
                     st.markdown("#### 📅 Filtrar Ventas")
                     col_f1, col_f2, col_f3, col_f4 = st.columns(4)
 
@@ -62,28 +74,46 @@ def mostrar(df_catalogo, acceso_propietaria):
                         with col_f2:
                             fecha_fin = st.date_input("Fecha de Fin", value=max_fecha, format="YYYY-MM-DD")
 
-                        mask = (df_v["Fecha_dt"].dt.date >= fecha_inicio) & (df_v["Fecha_dt"].dt.date <= fecha_fin)
+                        mask = (
+                            (df_v["Fecha_dt"].dt.date >= fecha_inicio)
+                            & (df_v["Fecha_dt"].dt.date <= fecha_fin)
+                        ) | (df_v["Fecha_dt"].isna())
                     else:
                         fecha_inicio = datetime.now().date()
                         fecha_fin = datetime.now().date()
                         mask = pd.Series(True, index=df_v.index)
 
+                    # Filtro normalizado por Persona (Atendido_Por)
+                    vendedor_sel = "Todos"
                     with col_f3:
-                        lista_vendedores = ["Todos"] + sorted(df_v["Atendido_Por"].astype(str).str.strip().unique().tolist())
+                        df_v["_vend_norm"] = df_v["Atendido_Por"].apply(_normalizar_texto)
+                        mapa_vend = {}
+                        for val in df_v["Atendido_Por"].dropna().astype(str).str.strip().unique().tolist():
+                            clave = _normalizar_texto(val)
+                            if clave and clave not in mapa_vend:
+                                mapa_vend[clave] = val
+                        lista_vendedores = ["Todos"] + sorted(mapa_vend.values())
                         vendedor_sel = st.selectbox("Atendido por:", lista_vendedores)
                         if vendedor_sel != "Todos":
-                            mask = mask & (df_v["Atendido_Por"].astype(str).str.strip() == vendedor_sel)
+                            mask = mask & (df_v["_vend_norm"] == _normalizar_texto(vendedor_sel))
 
+                    # Filtro normalizado por Sucursal
                     suc_sel = "Todas"
                     with col_f4:
                         if "Sucursal" in df_v.columns:
-                            lista_suc = ["Todas"] + sorted(df_v["Sucursal"].dropna().astype(str).str.strip().unique().tolist())
+                            df_v["_suc_norm"] = df_v["Sucursal"].apply(_normalizar_texto)
+                            mapa_suc = {}
+                            for val in df_v["Sucursal"].dropna().astype(str).str.strip().unique().tolist():
+                                clave = _normalizar_texto(val)
+                                if clave and clave not in mapa_suc:
+                                    mapa_suc[clave] = val
+                            lista_suc = ["Todas"] + sorted(mapa_suc.values())
                             suc_sel = st.selectbox("Sucursal:", lista_suc)
                             if suc_sel != "Todas":
-                                mask = mask & (df_v["Sucursal"].astype(str).str.strip() == suc_sel)
+                                mask = mask & (df_v["_suc_norm"] == _normalizar_texto(suc_sel))
 
                     df_v_filtrado = df_v.loc[mask].copy()
-                    df_v_filtrado = df_v_filtrado.drop(columns=["Fecha_dt"], errors="ignore")
+                    df_v_filtrado = df_v_filtrado.drop(columns=["Fecha_dt", "_vend_norm", "_suc_norm"], errors="ignore")
 
                     # Ordenar columnas para que Folio y Atendido_Por sean visibles al inicio
                     cols_prioritarias = [
@@ -126,11 +156,38 @@ def mostrar(df_catalogo, acceso_propietaria):
                             help="10% de la ganancia neta de todas las ventas registradas en el sistema."
                         )
 
+                        # --- RESUMEN RÁPIDO POR SUCURSAL Y POR PERSONA ---
+                        st.markdown("---")
+                        st.markdown("### 👥 Resumen por Sucursal y por Persona")
+                        df_res_ps = df_v_filtrado.copy()
+                        df_res_ps["Costo_num"] = pd.to_numeric(df_res_ps.get("Costo_Total", 0), errors="coerce").fillna(0.0)
+                        df_res_ps["Venta_num"] = pd.to_numeric(df_res_ps.get("Total_Venta", 0), errors="coerce").fillna(0.0)
+                        df_res_ps["Gan_num"] = pd.to_numeric(df_res_ps.get("Ganancia", 0), errors="coerce").fillna(0.0)
+
+                        cr1, cr2 = st.columns(2)
+                        with cr1:
+                            st.caption("Por Sucursal")
+                            df_por_suc = df_res_ps.groupby("Sucursal", as_index=False).agg(
+                                Costo_Total=("Costo_num", "sum"),
+                                Venta_Total=("Venta_num", "sum"),
+                                Ganancia=("Gan_num", "sum"),
+                            ).sort_values(by="Venta_Total", ascending=False)
+                            st.dataframe(df_por_suc, use_container_width=True, hide_index=True)
+
+                        with cr2:
+                            st.caption("Por Persona (Atendido por)")
+                            df_por_per = df_res_ps.groupby("Atendido_Por", as_index=False).agg(
+                                Costo_Total=("Costo_num", "sum"),
+                                Venta_Total=("Venta_num", "sum"),
+                                Ganancia=("Gan_num", "sum"),
+                            ).sort_values(by="Venta_Total", ascending=False)
+                            st.dataframe(df_por_per, use_container_width=True, hide_index=True)
+
                         # --- CONTROL DE ENTREGA DE DINERO / PAGO DE PRODUCTOS (SOLO ANA MARÍA) ---
                         if es_ana_maria:
                             st.markdown("---")
                             st.markdown("### 💰 Control de Entrega de Dinero (Pago de Productos)")
-                            st.caption(f"Periodo consultado: **{fecha_inicio}** al **{fecha_fin}** · Sucursal: **{suc_sel}**")
+                            st.caption(f"Periodo consultado: **{fecha_inicio}** al **{fecha_fin}** · Sucursal: **{suc_sel}** · Atendido por: **{vendedor_sel}**")
 
                             df_entregas = obtener_entregas_dinero()
                             ya_entregado = False
@@ -171,13 +228,13 @@ def mostrar(df_catalogo, acceso_propietaria):
 
                                     if "Costo Total" in tipo_monto_ent:
                                         monto_sugerido = float(total_costos_v)
-                                        nota_def = f"Entrega de Costo Total del {fecha_inicio} al {fecha_fin}"
+                                        nota_def = f"Entrega de Costo Total ({suc_sel} / {vendedor_sel}) del {fecha_inicio} al {fecha_fin}"
                                     elif "Venta Total" in tipo_monto_ent:
                                         monto_sugerido = float(total_ingresos)
-                                        nota_def = f"Entrega de Venta Total del {fecha_inicio} al {fecha_fin}"
+                                        nota_def = f"Entrega de Venta Total ({suc_sel} / {vendedor_sel}) del {fecha_inicio} al {fecha_fin}"
                                     else:
                                         monto_sugerido = float(total_ingresos)
-                                        nota_def = f"Entrega manual del {fecha_inicio} al {fecha_fin}"
+                                        nota_def = f"Entrega manual ({suc_sel} / {vendedor_sel}) del {fecha_inicio} al {fecha_fin}"
 
                                     ce1, ce2 = st.columns(2)
                                     with ce1:
@@ -265,7 +322,7 @@ def mostrar(df_catalogo, acceso_propietaria):
                                 <div id="area_impresion_entrega" style="font-family: 'Courier New', monospace; background: #fff; padding: 14px; border: 1px solid #ddd; border-radius: 8px;">
                                     <div style="text-align:center; font-weight:bold; font-size:14px;">TEXTILES CONCEPCION</div>
                                     <div style="text-align:center; font-size:11px;">RELACIÓN DE CONCEPTOS - ENTREGA DE DINERO</div>
-                                    <div style="text-align:center; font-size:11px;">Periodo: {fecha_inicio} al {fecha_fin} | Sucursal: {suc_sel}</div>
+                                    <div style="text-align:center; font-size:11px;">Periodo: {fecha_inicio} al {fecha_fin} | Sucursal: {suc_sel} | Atendido por: {vendedor_sel}</div>
                                     <hr style="border-top: 1px dashed #000;">
                                     <table style="width:100%; border-collapse:collapse; font-size:11px;">
                                         <thead>
