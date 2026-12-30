@@ -822,6 +822,59 @@ def mostrar(df_catalogo, acceso_propietaria):
 
                         st.caption(f"Mostrando **{len(df_sug)}** artículos vendidos en **{mes_base} {anio_base}**.")
                         st.dataframe(df_sug, use_container_width=True, hide_index=True)
+
+                        # --- BOTÓN PARA IMPRIMIR / GUARDAR EN PDF LA LISTA DE SURTIDO ---
+                        filas_sug_html = ""
+                        for _, r_s in df_sug.iterrows():
+                            pzas_s = float(r_s["Piezas_Vendidas"])
+                            pzas_txt = f"{int(pzas_s)}" if pzas_s.is_integer() else f"{pzas_s:.2f}"
+                            filas_sug_html += (
+                                f"<tr>"
+                                f"<td>{r_s['Concepto']}</td>"
+                                f"<td style='text-align:center;'>{pzas_txt}</td>"
+                                f"<td style='text-align:right;'>${float(r_s['Venta_Total']):,.2f}</td>"
+                                f"<td style='text-align:center;'>{r_s['Accion_Sugerida']}</td>"
+                                f"</tr>"
+                            )
+
+                        html_imp_sug = f"""
+                        <div style="font-family: Arial, sans-serif; background: #fff; padding: 14px; border: 1px solid #ddd; border-radius: 8px; color: #000;">
+                            <div style="text-align:center; font-weight:bold; font-size:15px;">TEXTILES CONCEPCION</div>
+                            <div style="text-align:center; font-size:12px;">LISTA DE SURTIDO Y DEPURACIÓN ({mes_base} {anio_base})</div>
+                            <div style="text-align:center; font-size:11px; color:#555;">Total de artículos: {len(df_sug)} | Mínimo para surtir fuerte: {min_pzas_surtir} pzas</div>
+                            <hr style="border-top: 1px solid #000;">
+                            <table style="width:100%; border-collapse:collapse; font-size:11px;">
+                                <thead>
+                                    <tr style="border-bottom: 1px solid #000; background:#f2f2f2;">
+                                        <th style="text-align:left; padding:4px;">Concepto</th>
+                                        <th style="text-align:center; padding:4px;">Piezas</th>
+                                        <th style="text-align:right; padding:4px;">Venta Total</th>
+                                        <th style="text-align:center; padding:4px;">Acción Sugerida</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    {filas_sug_html}
+                                </tbody>
+                            </table>
+                            <br>
+                            <div style="text-align:center;">
+                                <button onclick="window.print()" style="padding:10px 18px; background:#1976d2; color:#fff; border:none; border-radius:6px; font-weight:bold; cursor:pointer;">
+                                    🖨️ Imprimir / Guardar PDF
+                                </button>
+                            </div>
+                        </div>
+                        """
+                        with st.expander("🖨️ Vista lista para imprimir / guardar en PDF", expanded=False):
+                            components.html(html_imp_sug, height=min(550, 180 + len(df_sug) * 26), scrolling=True)
+
+                        csv_sug = df_sug.to_csv(index=False).encode("utf-8")
+                        st.download_button(
+                            label=f"📥 Descargar lista de surtido {mes_base} {anio_base} (CSV)",
+                            data=csv_sug,
+                            file_name=f"lista_surtido_{mes_base}_{anio_base}.csv",
+                            mime="text/csv",
+                            use_container_width=True,
+                        )
                     else:
                         st.info(f"Aún no hay registros guardados para {mes_base} {anio_base}.")
 
