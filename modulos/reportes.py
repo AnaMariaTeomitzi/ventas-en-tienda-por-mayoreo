@@ -35,11 +35,12 @@ def mostrar(df_catalogo, acceso_propietaria):
         usuarios_autorizados_entrega = {"ana maria", "ana maría", "anamaria", "anita"}
         es_ana_maria = str(usuario_actual).strip().lower() in usuarios_autorizados_entrega
 
-        tab_ventas, tab_rendimiento, tab_deudas_prov, tab_inventario = st.tabs([
+        tab_ventas, tab_rendimiento, tab_deudas_prov, tab_inventario, tab_comparativa = st.tabs([
             "📈 Reporte de Ventas y Ganancias",
             "🏆 Rendimiento de Productos",
             "📑 Cuentas por Pagar (Proveedores)",
-            "📦 Estado del Inventario"
+            "📦 Estado del Inventario",
+            "📅 Comparativa Anual (Excel vs Sistema)"
         ])
 
         with tab_ventas:
@@ -644,3 +645,143 @@ def mostrar(df_catalogo, acceso_propietaria):
                 st.dataframe(df_inv, use_container_width=True)
             else:
                 st.warning("El catálogo está vacío.")
+
+        with tab_comparativa:
+            st.markdown("### 📅 Comparativa Anual (Excel Histórico vs. Sistema)")
+            st.caption("Adaptado a tu formato de Excel con columnas: concepto, monto, cantidad, total y mes.")
+
+            HIST_FILE = "ventas_historicas_excel.csv"
+            archivo_hist = st.file_uploader(
+                "Sube tu Excel (.xlsx / .csv) de ventas anteriores:",
+                type=["xlsx", "xls", "csv"],
+                key="upload_hist_excel_ana"
+            )
+
+            def _limpiar_excel_ventas_ana(df_raw, anio_default):
+                filas_limpias = []
+                # Detectar columnas aunque tengan espacios o mayúsculas
+                cols_norm = {str(c).strip().lower(): c for c in df_raw.columns}
+                col_conc = cols_norm.get("concepto", df_raw.columns[0] if len(df_raw.columns) > 0 else None)
+                col_monto = cols_norm.get("monto", df_raw.columns[1] if len(df_raw.columns) > 1 else None)
+                col_cant = cols_norm.get("cantidad", df_raw.columns[2] if len(df_raw.columns) > 2 else None)
+                col_total = cols_norm.get("total", df_raw.columns[3] if len(df_raw.columns) > 3 else None)
+                col_mes = cols_norm.get("mes", df_raw.columns[4] if len(df_raw.columns) > 4 else None)
+
+                for _, row in df_raw.iterrows():
+                    conc = str(row[col_conc]).strip() if col_conc in df_raw.columns and pd.notna(row[col_conc]) else ""
+                    mes_txt = str(row[col_mes]).strip() if col_mes in df_raw.columns and pd.notna(row[col_mes]) else ""
+
+                    # Saltar encabezados repetidos, filas vacías, totales y "ENTREGADO"
+                    if not conc or conc.lower() == "concepto" or "entregado" in conc.lower() or conc.lower() == "nan":
+                        continue
+                    if not mes_txt or mes_txt.lower() in ("mes", "nan"):
+                        continue
+
+                    try:
+                        total_val = float(str(row[col_total]).replace("$", "").replace(",", "").strip())
+                    except Exception:
+                        continue
+
+                    try:
+                        cant_val = float(str(row[col_cant]).replace(",", "").strip())
+                    except Exception:
+                        cant_val = 1.0
+
+                    # Detectar si el mes trae año escrito (ej. "Diciembre 2025")
+                    anio_fila = int(anio_default)
+                    for palabra in mes_txt.split():
+                        if palabra.isdigit() and len(palabra) == 4:
+                            anio_fila = int(palabra)
+                            mes_txt = mes_txt.replace(palabra, "").strip()
+
+                    filas_limpias.append({
+                        "Año": str(anio_fila),
+                        "Periodo_Mes": mes_txt.title(),
+                        "Concepto": conc,
+                        "Cantidad": cant_val,
+                        "Total_Venta": total_val,
+                        "Origen": "Excel Histórico",
+                    })
+                return pd.DataFrame(filas_limpias)
+
+            if archivo_hist is not None:
+                anio_sel = st.number_input(
+                    "Año por defecto de este archivo:",
+                    min_value=2020,
+                    max_value=2035,
+                    value=2025,
+                    step=1,
+                    key="num_anio_hist_excel"
+                )
+                if archivo_hist.name.lower().endswith(".csv"):
+                    df_raw = pd.read_csv(archivo_hist, header=0)
+                else:
+                    df_raw = pd.read_excel(archivo_hist, header=0)
+
+                df_preview = _limpiar_excel_ventas_ana(df_raw, anio_sel)
+                if not df_preview.empty:
+                    st.success(f"✅ Se detectaron **{len(df_preview)}** conceptos válidos por un total de **${df_preview['Total_Venta'].sum():,.2f} MXN**.")
+                    st.dataframe(df_preview.head(10), use_container_width=True, hide_index=True)
+
+                    if st.button("💾 Guardar / Agregar al histórico", type="primary", use_container_width=True):
+                        if os.path.exists(HIST_FILE):
+                            df_existente = pd.read_csv(HIST_FILE)
+                            df_final = pd.concat([df_existente, df_preview], ignore_index=True).drop_duplicates()
+                        else:
+                            df_final = df_preview
+                        df_final.to_csv(HIST_FILE, index=False)
+                        st.success("¡Histórico guardado correctamente!")
+                        st.rerun()
+                else:
+                    st.warning("No se encontraron filas con formato de ventas (concepto, total, mes).")
+
+            # --- UNIR HISTÓRICO EXCEL + VENTAS NUEVAS DEL SISTEMA ---
+            partes = []
+            if os.path.exists(HIST_FILE):
+                df_h = pd.read_csv(HIST_FILE)
+                df_h["Año"] = df_h["Año"].astype(str)
+                df_h["Total_Venta"] = pd.to_numeric(df_h["Total_Venta"], errors="coerce").fillna(0.0)
+                partes.append(df_h[["Año", "Periodo_Mes", "Total_Venta", "Origen"]])
+
+            df_sis = obtener_historial_ventas()
+            if df_sis is not None and not df_sis.empty and "Fecha" in df_sis.columns:
+                df_s = df_sis.copy()
+                df_s["Fecha_dt"] = pd.to_datetime(df_s["Fecha"], errors="coerce")
+                df_s = df_s.dropna(subset=["Fecha_dt"])
+                nombres_mes = {
+                    1: "Enero", 2: "Febrero", 3: "Marzo", 4: "Abril",
+                    5: "Mayo", 6: "Junio", 7: "Julio", 8: "Agosto",
+                    9: "Septiembre", 10: "Octubre", 11: "Noviembre", 12: "Diciembre"
+                }
+                df_s["Año"] = df_s["Fecha_dt"].dt.year.astype(str)
+                df_s["Periodo_Mes"] = df_s["Fecha_dt"].dt.month.map(nombres_mes)
+                df_s["Total_Venta"] = pd.to_numeric(df_s["Total_Venta"], errors="coerce").fillna(0.0)
+                df_s["Origen"] = "Sistema"
+                partes.append(df_s[["Año", "Periodo_Mes", "Total_Venta", "Origen"]])
+
+            if partes:
+                df_todo = pd.concat(partes, ignore_index=True)
+                df_resumen_comp = df_todo.groupby(["Periodo_Mes", "Año"], as_index=False)["Total_Venta"].sum()
+
+                fig_comp = px.bar(
+                    df_resumen_comp,
+                    x="Periodo_Mes",
+                    y="Total_Venta",
+                    color="Año",
+                    barmode="group",
+                    text_auto=".2s",
+                    title="Comparativa de Ventas por Mes / Periodo entre Años",
+                )
+                fig_comp.update_layout(height=420, xaxis_title="Mes / Periodo", yaxis_title="Total Venta ($ MXN)")
+                st.plotly_chart(fig_comp, use_container_width=True)
+
+                st.markdown("#### 📊 Tabla Comparativa (Año vs Año)")
+                tabla_piv = df_resumen_comp.pivot(index="Periodo_Mes", columns="Año", values="Total_Venta").fillna(0.0)
+                st.dataframe(tabla_piv, use_container_width=True)
+
+                if os.path.exists(HIST_FILE):
+                    if st.button("🗑️ Borrar histórico Excel guardado", type="secondary"):
+                        os.remove(HIST_FILE)
+                        st.rerun()
+            else:
+                st.info("Sube tu Excel de ventas anteriores para comenzar a comparar con el sistema.")
